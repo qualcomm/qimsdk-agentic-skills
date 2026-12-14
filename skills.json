@@ -4,7 +4,7 @@
     {
       "name": "qimsdk-gstreamer-app-builder",
       "displayName": "QIM SDK GStreamer App Builder",
-      "description": "Build, debug, and package QIM SDK GStreamer native pipelines and C applications for AI and multimedia workflows.",
+      "description": "Build, debug, and package QIM SDK GStreamer pipelines and C applications with self-contained upstream QLI and downstream LE/Yocto guidance. Downstream builds require existing project and target evidence.",
       "category": "devtools",
       "useCases": [
         "Build a QIM SDK GStreamer C application with AI inference and postprocessing",
@@ -13,13 +13,17 @@
         "Build a qimsdk gst-launch-1.0 MP4-to-MP4 YOLOX object-detection pipeline",
         "Create a 2x2 MP4-to-display AI wall with classification, face detection, segmentation, and object detection",
         "Build an IMSDK MP4-to-display pipeline with YOLOX detection followed by MobileNet classification",
-        "Build QIM SDK C camera-to-Wayland gesture pipeline with palm detection, landmarks, embedding, classification",
+        "Build QIM SDK C camera-to-Wayland gesture pipeline with palm, landmarks, embedding, classification",
         "Build a QIM SDK GStreamer C MP4-to-display audio pipeline using FLAC and YAMNet classification",
         "Build a native IMSDK C MP4-to-display application with person-triggered MP4 recording",
         "Build an RTSP-to-RTSP YOLOv8 pipeline streaming annotated video and detection metadata",
         "Build a gst-launch-1.0 SNPE DSP object-detection pipeline from MP4 to Wayland display",
         "Build a gst-launch-1.0 QNN HTP object-detection pipeline from camera to Wayland display",
-        "Bridge camera frames between GStreamer C pipelines using AppSrc and AppSink"
+        "Bridge camera frames between GStreamer C pipelines using AppSrc and AppSink",
+        "Build a downstream LE native C Codec2 H.264 MP4 recording app",
+        "Build a downstream LE recording plus hardware transform and Appsink app",
+        "Build a downstream LE recording plus on-demand JPEG capture app",
+        "Build a downstream LE interval burst app with worker, formats and cancellation"
       ],
       "owner": "qimsdk",
       "tags": [
@@ -44,7 +48,7 @@
       ],
       "versions": [
         {
-          "version": "1.1.0",
+          "version": "1.2.0",
           "path": "skills/qimsdk-gstreamer-app-builder",
           "docPath": "skills/qimsdk-gstreamer-app-builder/SKILL.md",
           "files": [
@@ -79,7 +83,7 @@
     {
       "name": "qimsdk-cpp-app-builder",
       "displayName": "QIM SDK C++ App Builder",
-      "description": "Build QIM SDK C++ applications and AI or multimedia pipelines using documented SDK APIs.",
+      "description": "Build QIM SDK C++ AI and multimedia applications using documented APIs and self-contained platform guidance. Downstream LE/Yocto generation requires verified target SDK capabilities.",
       "category": "devtools",
       "useCases": [
         "Build a QIM SDK C++ AI pipeline with inference and postprocessing",
@@ -118,7 +122,7 @@
       ],
       "versions": [
         {
-          "version": "1.1.0",
+          "version": "1.2.0",
           "path": "skills/qimsdk-cpp-app-builder",
           "docPath": "skills/qimsdk-cpp-app-builder/SKILL.md",
           "files": [
@@ -153,7 +157,7 @@
     {
       "name": "qimsdk-python-app-builder",
       "displayName": "QIM SDK Python App Builder",
-      "description": "Build QIM SDK Python applications and AI or multimedia pipelines using the qimsdk package.",
+      "description": "Build QIM SDK Python AI and multimedia applications with self-contained platform guidance. Downstream LE/Yocto generation requires a verified target qimsdk package and API.",
       "category": "devtools",
       "useCases": [
         "Build a QIM SDK Python AI pipeline with inference and postprocessing",
@@ -192,7 +196,7 @@
       ],
       "versions": [
         {
-          "version": "1.1.0",
+          "version": "1.2.0",
           "path": "skills/qimsdk-python-app-builder",
           "docPath": "skills/qimsdk-python-app-builder/SKILL.md",
           "files": [
