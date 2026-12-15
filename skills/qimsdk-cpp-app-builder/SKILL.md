@@ -5,15 +5,40 @@ description: QIM SDK C++ app development using only APIs and patterns defined by
 
 # QIM SDK C++ App Builder Skill
 
-Use this skill when the user asks for C++ application development with the QIM SDK C++ API described by this skill bundle.
+## Step 0 — Resolve The SP Family First
+
+Resolve whether the target is an **upstream (QLI)** platform or a
+**downstream (LE / Yocto)** software product before generating code.
+
+1. If the caller declared a family, use it.
+2. Otherwise resolve from workspace evidence using `references/sp-profiles.md`.
+3. If it cannot be resolved, ask.
+
+**Applicability on downstream (LE):** the QIM SDK C++ API surface used by this
+skill has not been verified on LE Yocto builds. The `MLVideo*Bin` family in
+particular maps to `gst-plugin-mlbin`, which has no recipe in `meta-qti-gst` and
+therefore is not built on LE. Read `references/workspace-contract.md` and
+require both current-workspace source/recipe evidence and target evidence that
+`libqtiimsdk` and the named elements are installed before generating a C++ app
+for an LE target. Do not download or clone an upstream SDK tree to fill that
+gap. Read this skill's Downstream (LE / Yocto) catalog section and
+`references/command-rules.md` for LE plugin selection. If the SDK gate is
+missing, explain it; do not silently switch to another artifact type.
+
+Use this skill when the user asks for C++ application development with the
+QIM SDK C++ API described by this skill bundle.
 
 ## Hard Rules
 
-- Use only APIs, examples, and docs defined in this skill folder and its `references/` files.
+- On upstream, use only APIs, examples, and docs defined in this skill folder.
+  On downstream, local source/recipe and target evidence is additionally
+  required by `references/workspace-contract.md`.
 - Always read the minimal matching references before generating output.
 - Always load `references/plugin-catalog.md` before generating pipeline/app code.
 - Always load `references/generation-rules.md` before generating, editing, validating, or reviewing app artifacts.
-- Treat `references/plugin-catalog.md` as the authoritative structured plugin catalog:
+- Treat `references/plugin-catalog.md` as this skill's structured plugin
+  catalog. For downstream, read its LE section first and apply
+  `references/command-rules.md`; exact facts still require local evidence:
   - plugin name
   - one-line description
   - key properties
@@ -22,7 +47,9 @@ Use this skill when the user asks for C++ application development with the QIM S
 - If the request names a known model display name or `.tflite` filename, load `references/model-catalog.md` before selecting postprocess module, delegate, settings, labels, or mandatory results. Catalog model facts override generic heuristics; user-provided paths and values still win.
 - Always load `references/sdk-architecture.md` before generating app structure.
 - Always load `references/artifact-contract.md` before generating deliverable files.
-- Do not rely on or cite other repos/sources.
+- Do not fetch or cite unrelated external repos. For downstream, inspect only
+  the caller's existing complete LE workspace and target evidence in addition
+  to this skill bundle.
 - Do not switch to `gst-launch-1.0` output unless user explicitly asks.
 - Do not invent model paths, label paths, settings values, backend configurations, plugin names, or undocumented properties. Use user-provided values as-is; when missing, use explicit placeholders.
 - Match requested scope exactly. Do not add daisy-chaining, multistream composition, YAML/config mode, callback-heavy scaffolding, or manual lifecycle control unless the user explicitly asks.
@@ -70,7 +97,12 @@ Use this skill when the user asks for C++ application development with the QIM S
 - For gesture-recognition chains (palm detection -> hand landmark -> gesture embedding -> gesture classification), do not use a generic N-stage mux cascade. Use the documented gesture topology: exactly two `qtimetamux` stages, `qtimetatransform module="roi-palmd"` between the first mux and the second split, stage-2 inference output split into an `hlandmark` metadata branch and a `tensor -> embedder inference -> classifier inference -> mobilenet` classification branch, then merge both into the second mux before `qtivoverlay`.
 - For tee + `qtimetamux` fan-in, prefer SDK-style `pipeline.link(...)` by element names; do not hardcode `sink_0`/`sink_1` pad names unless explicitly confirmed.
 - For tee + `qtimetamux` fan-in links, terminate each branch at the mux, then link `metamux -> overlay/display` separately. Do not fold downstream `qtivoverlay` or sink elements into the AI branch link call.
-- For MP4 file-input flows, default to `filesrc -> qtdemux -> h264parse/h265parse -> v4l2h264dec/v4l2h265dec -> queue`; add a queue after `qtdemux` only when decoupling/robustness is explicitly needed.
+- On upstream, MP4 file-input flows default to `filesrc -> qtdemux ->
+  h264parse/h265parse -> v4l2h264dec/v4l2h265dec -> queue`; add a queue after
+  `qtdemux` only when decoupling/robustness is explicitly needed. On downstream,
+  prefer the locally confirmed Codec2 decoder; use V4L2 only when the caller
+  requests it or current evidence selects it. Keep a queue after hardware
+  decode.
 - **C++ string literals never expand shell variables.** A literal `"$HOME/..."` string passed to any filesystem-bearing property (`filesrc.location`, `qtimltflite.model`, `qtimlpostprocess.labels`/`settings`, `filesink.location`) is passed byte-for-byte to the OS `open()` call — the app fails at runtime with `Could not open '$HOME/...'` / `Failed to load model file`, not at compile time. Always resolve `HOME`-relative paths in C++ itself before assigning them, with an explicit unset/empty check (do not silently fall back to `""` and construct an invalid relative path):
   ```cpp
   std::string expand_home(const std::string& suffix) {
@@ -84,8 +116,10 @@ Use this skill when the user asks for C++ application development with the QIM S
   This is a language/API-boundary rule, not an app-specific exception — apply it to every filesystem property in every generated app, regardless of topology.
 - **Each `tee` branch gets exactly one complete `pipeline.link(...)` chain to its consumer.** Do not also link the tee directly to a downstream element (e.g. a mux) when a separate queued chain already terminates at that same element — GStreamer request pads are allocated per `link()` call, so the direct link and the queued link each claim their own pad, leaving the queued branch's pad `NOT_LINKED` while the direct one silently "works." This produces confusing downstream symptoms (encoder `Invalid argument`, `Device or resource busy`) that look unrelated to linking. Before adding a link, check whether that consumer already has a queued chain from the same tee.
 - When a source's demuxed branches run concurrently (e.g. an MP4 with both an H.264 video track and a FLAC/AAC audio track feeding independent downstream paths), give each dynamic `qtdemux` pad — and any intermediate decode boundary within a branch (e.g. after `flacdec`, before `audioconvert`) — its own `queue` immediately after the pad. One branch's preroll/scheduling can otherwise block the other's, and the pipeline hangs before `PLAYING` with no obvious error. Reserve the minimal direct `qtdemux -> parser` hop for genuinely single-stream video paths.
-- For `qticamsrc`/`qtiqmmfsrc` camera inputs, set `camera=0` by default unless the user explicitly requests another camera ID.
-- For `qticamsrc`/`qtiqmmfsrc` camera inputs, if the user does not provide resolution or framerate, constrain the camera stream with `VideoFilter().format("NV12").resolution(1920, 1080).framerate(30)` before display, branching, or AI preprocessing, and call out `1920x1080 @ 30fps` as an assumed camera default in the artifact README.
+- On upstream, `qticamsrc`/`qtiqmmfsrc` camera inputs default to `camera=0`
+  and `1920x1080 @ 30fps` when the user omits them. On downstream, keep camera
+  id and caps unresolved until current-workspace or target evidence selects
+  them.
 - For H.264 decode stages, set `v4l2h264dec` IO modes to `capture-io-mode=4` and `output-io-mode=4` unless the user explicitly requests a different documented mode.
 - Select encoder IO modes (`v4l2h264enc`) from what actually allocates the buffer arriving at the encoder's input, not from the pipeline's original source type in isolation: use `capture-io-mode=4 output-io-mode=4` when the encoder's input is driver-managed/transform-produced NV12 (file/RTSP source decoded through the hardware decoder, or any AppSrc-fed/copied buffer), and reserve `output-io-mode=5` (dmabuf-import) for camera-native DMA import or a documented AV-record dual-input-mux branch. Getting this backwards on a file-source or AppSrc branch produces device-side encoder errors (`Invalid argument`, `Device or resource busy`) that look unrelated to IO mode. See `references/source-sink-patterns.md` "File Recording".
 - Place a `queue` immediately after every hardware decoder before any filter, tee, AI, display, or mux stage.
@@ -103,8 +137,11 @@ Use this skill when the user asks for C++ application development with the QIM S
 - A `qtivcomposer`'s configured `input(N)` pad geometry must exactly match the number of branches actually linked into it at the time of generation/edit — this is an invariant to re-derive after every topology change, not a fixed count to carry forward. A stale `input(N)` call for a pad no longer linked throws `Port: cannot resolve target pad` before `PLAYING`. This commonly happens when a branch that used to feed the composer as two raw pads (passthrough + rendered mask) is refactored to pre-compose those two into one finished tile on a local `qtivcomposer` first — the top-level composer then needs one fewer configured pad. See `references/pipeline-construction.md` "Mixed AI Wall".
 - HRNet and other documented top-down pose models can run either directly on full frames (simpler, one stage) or on a detector-cropped ROI (an extra stage, sharper keypoints when the subject is small/distant). Build the topology the request actually describes — do not silently drop or silently add the stage-1 detector. If the request is ambiguous about whether ROI cropping is wanted, prefer the full-frame single-stage form as the default (fewer moving parts) and ask only if accuracy on small/distant subjects is explicitly a concern. When building the two-stage cascade, use stage-1 person/foot detection with `image-batch-non-cumulative`, merge its metadata, then stage-2 `roi-batch-cumulative` HRNet with a second metadata merge before overlay; settings and results are mandatory for both stages in that case. `lite-3dmm` (face-recognition stage 2) needs `/etc/data/{blendShape,meanFace,shapeBasis}.bin` on the device — note that prerequisite in the README. See `references/model-catalog.md`.
 - For two-stage discrete daisy-chain AI with overlay of both stage outputs, do not generate a single linear `postprocess -> TextFilter -> qtimetamux -> qtivoverlay` chain. Use two tee/mux stages: split before stage 1, merge stage-1 metadata with `qtimetamux`, split the merged stream before stage 2, merge stage-2 metadata with a second `qtimetamux`, then overlay.
-- For display, default `waylandsink fullscreen=true sync=true` for every source type, including live camera sources (`qticamsrc`, `qtiqmmfsrc`, `v4l2src`) — camera source type alone is not a reason to use `sync=false`. Use `sync=false` only for: (1) more than 8 independent concurrently active input streams AND a processing-heavy topology (shared/batched inference, or a large composer grid where HTP/batch preroll makes frames arrive well behind their PTS) — a 4-stream AI wall, a simple multi-stream playback grid, or a batch group of 8 or fewer streams stays `sync=true`; (2) display sharing a tee/composer source with a parallel encode/file/metadata sink that can stall the display clock (stream-count-independent, pair with `enable-last-sample=false` when it is also a multi-sink camera pipeline); (3) the user explicitly requests lower latency over A/V sync. Audio-classification display pipelines omit the `sync` property entirely. See `references/pipeline-construction.md` "Display Sink Sync Policy" for the full canonical statement.
-- For any app that uses `pulsesrc` or `pulsesink`, include the PulseAudio prerequisite in the response and in README `Steps to Run`: `wpctl status`, then `wpctl set-default <node_no.>`. Do not invent a default node number; `<node_no.>` is device-specific.
+- On upstream, default `waylandsink fullscreen=true sync=true` for every source type, including live camera sources (`qticamsrc`, `qtiqmmfsrc`, `v4l2src`) — camera source type alone is not a reason to use `sync=false`. Use `sync=false` only for: (1) more than 8 independent concurrently active input streams AND a processing-heavy topology (shared/batched inference, or a large composer grid where HTP/batch preroll makes frames arrive well behind their PTS) — a 4-stream AI wall, a simple multi-stream playback grid, or a batch group of 8 or fewer streams stays `sync=true`; (2) display sharing a tee/composer source with a parallel encode/file/metadata sink that can stall the display clock (stream-count-independent, pair with `enable-last-sample=false` when it is also a multi-sink camera pipeline); (3) the user explicitly requests lower latency over A/V sync. Audio-classification display pipelines omit the `sync` property entirely. See `references/pipeline-construction.md` "Display Sink Sync Policy" for the full canonical statement. On downstream, preserve caller/ATT display geometry and timing or require target evidence; do not inject upstream defaults.
+- On upstream, apps using `pulsesrc` or `pulsesink` include the documented
+  `wpctl status` and `wpctl set-default <node_no.>` prerequisite. On downstream,
+  include it only when the current image/device confirms that audio control
+  path. Never invent a device-specific node number.
 - For single-input pipelines, use minimal queue placement; avoid inserting queue between every stage unless needed for tee branches or explicit decoupling.
 - Reject redundant queues (for example adjacent queue stages with no clear reason).
 - Default runtime pattern is `pipeline.execute()` unless the user explicitly asks for manual lifecycle.
@@ -114,6 +151,7 @@ Use this skill when the user asks for C++ application development with the QIM S
 - Generated examples should include concise comments for major pipeline sections, placeholders, custom preprocess/postprocess TODOs, and non-obvious SDK requirements. Do not comment every obvious line.
 - For C++ AppSrc/AppSink callbacks, use `set_buffer_producer(...)`, `set_buffer_consumer(...)`, `set_preroll_handler(...)`, `set_eos_handler(...)`, and `set_enough_handler(...)`; do not use generic `set_handler(...)` or old camelCase names. For raw element GObject signals not covered by a typed wrapper, use `qti::Element::connect_signal(...)` / `disconnect_signal(...)`; do not use them to replace the AppSrc/AppSink handler callbacks.
 - For event-triggered recording (a resident recorder pipeline gated by a metadata condition on another pipeline), never call `Pipeline::start()`/`stop()`/`eos()` from inside the gating AppSink's callback — synchronous state transitions there can deadlock the producer/display pipeline. Keep the recorder resident and `PLAYING` from before the gate can fire; have the callback only flip an in-memory boolean. Forward the gated AppSink's buffer to the recorder's AppSrc with `push_buffer(std::move(buffer))` — never allocate a fresh `qti::Buffer` and `memcpy` into it, which breaks the hardware encoder's expected DMA-backed buffer contract and can crash it (`SIGSEGV`) on the first gated frame. See `references/pipeline-construction.md` "Event-triggered recording variant".
+- **For any FLOAT (unquantized) model fed through the standard `qtimlvconverter` (`engine=gles`, the default), always derive `mean`/`sigma` from the model's measured input `value_range` before writing the pipeline — never default to `sigma=255` on the strength of `gst-inspect-1.0`'s "divisor" wording.** Device-measured: `qtimlvconverter` already delivers pixels pre-scaled to `[0.0, 1.0]`, and `sigma` is a **multiplier** on that value, not a divisor on raw 0-255 — `sigma=255` silently saturates the model's output with no error or crash. If the model's `value_range` is not already known from the conversation, say that `qimsdk-model-onboarding` should be consulted to measure it (`model-io.json` / `metadata.json`) rather than assuming `[0,1]`-maps-to-`sigma=255`. See `references/plugin-catalog.md`'s `qtimlvconverter` note and `references/model-input-normalization.md` for the full derivation table.
 
 ## Custom Preprocess Guardrails
 
@@ -145,7 +183,7 @@ After generation, list all placeholders in README so none are missed.
 2. Before generating anything, load `references/artifact-contract.md` and `references/plugin-catalog.md`, then only matching references from this skill.
    Also load `references/generation-rules.md` for shared generation, placeholder, YAML, comments, and pipeline rules.
    If the request names a known model display name or `.tflite` filename, also load `references/model-catalog.md`.
-3. For any C++ app generation request, load `references/example-retrieval.md` and run `rank_examples.py` to ground the draft in known-good examples — this adds context alongside the rest of this workflow, it does not replace step 2's reference loading or steps 4-5. **Finding a retrieval match does not skip or shorten any subsequent step — all of steps 4-5 run unconditionally regardless of what retrieval returns or whether a file was leveraged.** Skip this step for plugin-only lookups.
+3. For any C++ app generation request, load `references/example-retrieval.md` and run `rank_examples.py` to ground the draft in known-good examples — this adds context alongside the rest of this workflow, it does not replace step 2's reference loading or steps 4-5. **Finding a retrieval match does not skip or shorten any subsequent step — all of steps 4-5 run unconditionally regardless of what retrieval returns or whether a file was leveraged.** Skip this step for plugin-only lookups. **Every retrieved candidate must be screened against the already-resolved SP family: a differently tagged family is a topology seed only, and every target-family plugin/API/build/deployment detail must be re-established from target-family references and required evidence. If no verified target-family path exists, explain the gap; do not invent a substitute, switch families, or silently narrow scope.**
 4. Generate filesystem artifacts (folder + source + README).
 5. Include `Pipeline Flow` with `Text Summary` and `Mermaid Diagram` subsections, plus `Steps to Run`, in README from actual code wiring.
 6. Validate API usage against `references/api-surface.md` and `references/sdk-architecture.md`.
@@ -196,9 +234,10 @@ After generation, list all placeholders in README so none are missed.
 4. Any callback signatures match SDK typedefs.
 5. README `Text Summary` and `Mermaid Diagram` match actual code paths.
 6. README includes `Steps to Compile` (the Yocto build link only) and clear `Steps to Run`.
-7. No references to sources outside this skill folder.
+7. Bundled references and tools stay inside this skill folder; downstream
+   source/recipe and target evidence come only from the caller's LE project.
 8. User-specified values are preserved in code instead of being replaced with placeholders.
-9. Display output defaults to `waylandsink fullscreen=true sync=true` for every source type including live camera sources; `sync=false` is used only for the three documented exceptions (>8-stream processing-heavy topology, multi-sink clock-stall, or explicit user low-latency request), and audio-classification pipelines omit `sync` entirely.
+9. On upstream, display output defaults to `waylandsink fullscreen=true sync=true` for every source type including live camera sources; `sync=false` is used only for the three documented exceptions (>8-stream processing-heavy topology, multi-sink clock-stall, or explicit user low-latency request), and audio-classification pipelines omit `sync` entirely. On downstream, display geometry and timing come from caller/ATT or target evidence.
 10. Queue usage is minimal and justified for single-input flows.
 11. No invented plugin names or invented `qtimlpostprocess` module names.
 12. If C++ source/build files were changed, `README.md` in the same artifact folder was updated to match.
@@ -224,3 +263,24 @@ After generation, list all placeholders in README so none are missed.
 - `references/artifact-contract.md` — artifact folder/readme output contract for this skill
 - `references/verify-cpp-app.sh` — generated C++ artifact verifier
 - `references/example-retrieval.md` — retrieval-grounding: how to run `rank_examples.py`, screen ranked candidates for a genuine fit, and leverage a real matching file as the starting point (falling back to building fresh from the rules only when none fit).
+
+## Sibling Skill Handoff
+
+This skill owns C++ app generation only. For the following needs, defer to the
+named sibling skill rather than guessing or re-deriving facts that belong to it:
+
+| Need | Skill |
+|---|---|
+| Measure a model's real I/O signature (shapes, dtypes, quantization, `value_range`) and derive correct `qtimlvconverter` `mean`/`sigma` for a FLOAT model, or determine whether an existing `qtimlpostprocess` module covers it vs. needing a new one | `qimsdk-model-onboarding` |
+| Build the native `IModule` postprocess module (`.so`) itself, rather than a C++ callback | `qimsdk-model-onboarding` (Mode M) |
+| Derive the actual NV12→tensor conversion math (color matrix, normalization, letterbox, multi-tensor layout) for a custom preprocess callback, rather than inventing it | `qimsdk-model-onboarding` (preprocess track) |
+| Diagnose a runtime failure, crash, or silently-wrong output (saturated/NaN/stale tensors) from GStreamer or device logs | `qimsdk-debug` |
+| Cross-compile, push, and run the generated app on a QLI device | `qimsdk-deploy` |
+
+A request to "build an AI app for model X" routinely spans more than this skill:
+confirm the model's measured signature and preprocessing needs with
+`qimsdk-model-onboarding` first when they are not already established in the
+conversation, generate the app here, then hand off to `qimsdk-deploy` to actually
+run it on-device. Do not silently skip the onboarding step on the assumption that
+a model's name or file extension is enough to infer its `value_range`, decode
+math, or postprocess module.

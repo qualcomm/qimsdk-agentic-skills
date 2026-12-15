@@ -14,8 +14,11 @@ the two example corpora shipped alongside this skill:
     skills/prod/qimsdk-cpp-app-builder/references/pipeline-index.cpp-app.jsonl     (cpp-app/<app-dir> real qti:: SDK C++ apps -- the leverageable pool)
 
 Each line in those files is a JSON object: {"prompt": "<nl description>",
-"path": "gst-launch/<slug>.sh"} or {"prompt": "...", "path": "cpp-app/<dir>"}.
-Only the "prompt" field is searchable text.
+"path": "gst-launch/<slug>.sh", "family": "upstream"} or
+{"prompt": "...", "path": "cpp-app/<dir>", "family": "downstream"}.
+Only the "prompt" field is searchable text. "family" identifies the software
+family for which the cached artifact was validated; it is returned with each hit
+but never changes BM25 scoring.
 
 ALGORITHM (mechanical, no ML, no judgment calls at query time)
 1. Tokenize: lowercase, keep runs of [a-z0-9._-], split on everything else.
@@ -67,8 +70,7 @@ keyed on a hash of (INDEX_CACHE_VERSION, mtime of both .jsonl files). If the
 cache is missing, corrupt, or stale, it is silently rebuilt -- this script
 never crashes because of the cache. The cache write is atomic (tempfile in
 the same directory + os.replace). See the comment above INDEX_CACHE_VERSION
-for why adding the "task" field to cached docs did not require a version
-bump.
+for why adding validated "family" metadata requires a cache version bump.
 
 CLI
     python rank_examples.py --query "<text>" [--pool {gst-launch,cpp-app,both}]
@@ -98,7 +100,7 @@ OUTPUT (always JSON)
     {
       "gst-launch": {
         "hits": [
-          {"score": 8.42, "path": "gst-launch/single_stream_object_detection_pipeline.sh", "prompt": "..."},
+          {"score": 8.42, "path": "gst-launch/single_stream_object_detection_pipeline.sh", "prompt": "...", "family": "upstream"},
           ...
         ]
       }
@@ -108,7 +110,7 @@ OUTPUT (always JSON)
     {
       "gst-launch": {
         "hits": [
-          {"score": 9.15, "raw_score": 6.10, "path": "gst-launch/two_stream_object_detection_pipeline.sh", "prompt": "..."},
+          {"score": 9.15, "raw_score": 6.10, "path": "gst-launch/two_stream_object_detection_pipeline.sh", "prompt": "...", "family": "upstream"},
           ...
         ]
       }
@@ -141,16 +143,11 @@ POOL_NAMES = ("gst-launch", "cpp-app")  # fixed, deterministic iteration order
 
 CACHE_DIR = CORPUS_DIR / "pipeline-cache"
 CACHE_FILE = CACHE_DIR / ".index-cache.json"
-# Bump if tokenization or cache schema changes. NOT bumped for the addition
-# of the optional "task" field (Phase 2A): the cache does not rebuild from
-# the .jsonl files on every run (see load_pools/_try_load_cache), so a stale
-# cache written before "task" existed would carry docs without a "task"
-# key. That is fine -- _doc_task() below treats a missing key exactly like
-# an explicit null, so old cache entries just behave as untagged (neutral,
-# 1.0x) until the next natural rebuild (source .jsonl mtime change). No
-# structural change to what's stored (still whichever keys _build_pool_docs
-# put in the dict, verbatim) means no crash risk, so no version bump.
-INDEX_CACHE_VERSION = 1
+# Bump when tokenization or the cached document schema changes. The family
+# field must survive cache loading so cross-family candidates are visible to the
+# generation workflow; version 2 invalidates caches written before that field
+# was retained. "task" remains optional and safely defaults to None.
+INDEX_CACHE_VERSION = 2
 
 # --------------------------------------------------------------------------
 # BM25 (Okapi) parameters.
@@ -297,6 +294,21 @@ def _doc_task(obj):
     return task
 
 
+def _doc_family(obj):
+    """Extract the optional validated software-family tag from an index record.
+
+    Treat missing keys, JSON null, non-string values, whitespace-only values,
+    and unknown families as absent (None). The only valid values are upstream
+    and downstream. Family metadata is descriptive only and never participates
+    in scoring.
+    """
+    family = obj.get("family")
+    if not isinstance(family, str):
+        return None
+    family = family.strip().lower()
+    return family if family in {"upstream", "downstream"} else None
+
+
 def apply_task_boost(pool_docs, scores, task):
     """Return boosted scores aligned with `pool_docs`/`scores`.
 
@@ -362,6 +374,7 @@ def _build_pool_docs(jsonl_path):
                     "path": path,
                     "tokens": tokenize(prompt),
                     "task": _doc_task(obj),
+                    "family": _doc_family(obj),
                 })
     except OSError:
         return []
@@ -457,7 +470,8 @@ def load_pools():
 def rank_pool(pool_docs, query_tokens, top_k, task=None):
     """Return a list of hits for one pool.
 
-    hits is a list of dicts {"score", "path", "prompt"} -- plus "raw_score"
+    hits is a list of dicts {"score", "path", "prompt"}, plus "family"
+    when the index record supplies validated family metadata, and "raw_score"
     when `task` is not None (see module docstring TWO-SCORE DESIGN).
 
     Ranking:
@@ -483,6 +497,9 @@ def rank_pool(pool_docs, query_tokens, top_k, task=None):
             hit["raw_score"] = raw_scores[i]
         hit["path"] = pool_docs[i]["path"]
         hit["prompt"] = pool_docs[i]["prompt"]
+        family = _doc_family(pool_docs[i])
+        if family is not None:
+            hit["family"] = family
         hits.append(hit)
 
     return hits
@@ -535,6 +552,8 @@ def _print_json(results, pool_order):
                 json_hit["raw_score"] = round(hit["raw_score"], 4)
             json_hit["path"] = hit["path"]
             json_hit["prompt"] = hit["prompt"]
+            if "family" in hit:
+                json_hit["family"] = hit["family"]
             json_hits.append(json_hit)
         payload[pool_name] = {
             "hits": json_hits,

@@ -756,25 +756,6 @@ gst_app_make_element (const gchar * factory, const gchar * name)
   return element;
 }
 
-/**
- * Sets an enum property on a GstElement
- */
-void
-gst_element_set_enum_property (GstElement * element, const gchar * propname,
-    const gchar * valname)
-{
-  GValue value = G_VALUE_INIT;
-  GParamSpec *propspecs = NULL;
-
-  propspecs =
-      g_object_class_find_property (G_OBJECT_GET_CLASS (element), propname);
-  g_value_init (&value, G_PARAM_SPEC_VALUE_TYPE (propspecs));
-  gst_value_deserialize (&value, valname);
-
-  g_object_set_property (G_OBJECT (element), propname, &value);
-  g_value_unset (&value);
-}
-
 /*
  * Sample release utility.
  */
@@ -974,8 +955,8 @@ gst_app_config_apply_defaults (GstAppConfig * config)
   }
 
   if (config->model_base_path == NULL) {
-    const gchar *home = g_getenv ("HOME");
-    config->model_base_path = g_strdup (home);
+    config->model_base_path = g_build_filename (g_get_home_dir (),
+        "Downloads", "qimsdk_samples", NULL);
   }
 
   if (config->webrtc_id <= 0)
@@ -1139,7 +1120,7 @@ gst_app_create_input_pipe (GstGestureAppContext * appctx, GstElement ** input_ta
     }
 
     caps = gst_caps_new_simple ("video/x-raw",
-        "framerate", GST_TYPE_FRACTION, 15, 1,
+        "framerate", GST_TYPE_FRACTION, 10, 1,
         NULL);
     g_object_set (G_OBJECT (videorate_caps), "caps", caps, NULL);
     gst_caps_unref (caps);
@@ -1208,10 +1189,10 @@ gst_app_create_input_pipe (GstGestureAppContext * appctx, GstElement ** input_ta
     }
   } else if (g_strcmp0 (appctx->config.input_type, "isp") == 0) {
     /*
-     * ISP input: qtiqmmfsrc is the Qualcomm camera source. The capsfilter makes
+     * ISP input: qticamsrc is the Qualcomm camera source. The capsfilter makes
      * the documented resolution, format, and framerate contract explicit.
      */
-    source = gst_app_make_element ("qtiqmmfsrc", "isp_camera_src");
+    source = gst_app_make_element ("qticamsrc", "isp_camera_src");
     if (!source)
       goto error;
 
@@ -1552,7 +1533,8 @@ gst_app_create_output_pipe (GstGestureAppContext * appctx, GstElement ** output_
       goto error;
 
     // Enable sync in case of offline input
-    if (g_strcmp0 (appctx->config.input_type, "file") == 0 &&
+    if (!is_v66_arch () &&
+        g_strcmp0 (appctx->config.input_type, "file") == 0 &&
         g_strcmp0 (appctx->config.output_type, "webrtc") != 0)
       g_object_set (G_OBJECT (display_sink), "sync", TRUE, NULL);
     else
@@ -1811,7 +1793,6 @@ gst_app_create_user_pipe (GstGestureAppContext * appctx,
   GstElement *q;
 
   GstElement *metamux1 = NULL, *metamux2 = NULL;
-  GstElement *metatransform = NULL;
 
   GstElement *overlay = NULL;
 
@@ -1835,9 +1816,6 @@ gst_app_create_user_pipe (GstGestureAppContext * appctx,
 
   metamux1 = gst_app_make_element ("qtimetamux", "metamux_1");
   metamux2 = gst_app_make_element ("qtimetamux", "metamux_2");
-
-  metatransform = gst_app_make_element ("qtimetatransform", "metatransform");
-  gst_element_set_enum_property(metatransform, "module", "roi-palmd");
 
   overlay = gst_app_make_element ("qtivoverlay", "overlay");
 
@@ -1936,7 +1914,6 @@ gst_app_create_user_pipe (GstGestureAppContext * appctx,
   gst_bin_add_many (GST_BIN (appctx->pipeline),
       tee1, tee2, tee3, tee4,
       metamux1, metamux2,
-      metatransform,
       overlay,
       parser,
       palm_pre, palm_inf, palm_post,
@@ -1952,7 +1929,7 @@ gst_app_create_user_pipe (GstGestureAppContext * appctx,
   q = gst_app_make_element ("queue", NULL);
   gst_bin_add (GST_BIN (appctx->pipeline), q);
 
-  gst_element_link_many (tee1, q, metamux1, metatransform, tee2, NULL);
+  gst_element_link_many (tee1, q, metamux1, tee2, NULL);
 
   /* tee1 → palm */
   q = gst_app_make_element ("queue", NULL);
@@ -2394,7 +2371,10 @@ main (int argc, char * argv[])
     { "output-config", 0, 0, G_OPTION_ARG_STRING, &appctx.config.output_config,
       "Output config for file, RTSP port, or WebRTC signalling URL", "CONFIG" },
     { "model-base-path", 0, 0, G_OPTION_ARG_STRING, &appctx.config.model_base_path,
-      "Base path for models and labels (expects /models and /labels inside)", "PATH" },
+      "Base directory containing the models/ and labels/ subdirectories. "
+      "Defaults to $HOME/Downloads/qimsdk_samples, with models in "
+      "$HOME/Downloads/qimsdk_samples/models and labels in "
+      "$HOME/Downloads/qimsdk_samples/labels.", "PATH" },
     { "no-display", 0, 0, G_OPTION_ARG_NONE, &appctx.config.no_display,
       "Disable on-screen display", NULL },
     { "width", 'w', 0, G_OPTION_ARG_INT, &appctx.config.width,

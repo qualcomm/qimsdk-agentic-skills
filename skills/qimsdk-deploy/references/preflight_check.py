@@ -62,16 +62,28 @@ import os
 import re
 import sys
 import io
+import json
+import time
 import socket
+import shlex
 import shutil
+import hashlib
 import pathlib
+import tempfile
 import argparse
 import subprocess
 
 # Force UTF-8 stdout on Windows (cp1252 default breaks box-drawing chars in output)
 if sys.platform == 'win32':
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
+    # Reconfigure in place rather than wrapping .buffer in a NEW TextIOWrapper —
+    # the latter orphans the original stream, whose buffer is closed at interpreter
+    # shutdown, raising 'I/O operation on closed file' / 'lost sys.stderr' (seen when
+    # a test imports this module).
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding='utf-8', errors='replace')
+        except (AttributeError, ValueError):
+            pass
 
 
 def _load_dotenv():
@@ -142,17 +154,20 @@ def check_host_platform():
     return True, 'Windows host confirmed'
 
 
-def check_device_os(client, expected_distro=None):
+def check_device_os(client, expected_distro=None, out=None):
     """
     Verify the device is Linux aarch64. Optionally assert a specific distro.
     expected_distro: 'ubuntu' | None (Mode A requires only Linux; Mode B requires Ubuntu)
-    Returns (ok, message).
+    out: pre-fetched `uname -s && uname -m` output from a batched probe; when
+         provided the uname round-trip is skipped. Returns (ok, message).
     """
     try:
-        _, stdout, _ = client.exec_command('uname -s && uname -m', timeout=10)
-        out = stdout.read().decode('utf-8', errors='replace').strip().splitlines()
-        kernel = out[0].strip() if len(out) > 0 else ''
-        arch   = out[1].strip() if len(out) > 1 else ''
+        if out is None:
+            _, stdout, _ = client.exec_command(_CMD_UNAME, timeout=10)
+            out = stdout.read().decode('utf-8', errors='replace').strip()
+        lines  = out.strip().splitlines()
+        kernel = lines[0].strip() if len(lines) > 0 else ''
+        arch   = lines[1].strip() if len(lines) > 1 else ''
     except Exception as e:
         return False, f'Could not run uname on device: {e}'
 
@@ -198,8 +213,14 @@ def install_requirements(requirements_path):
     environment (PEP 668, e.g. Ubuntu 23.04+), where pip refuses to install
     system-wide without --break-system-packages even for a package that's
     already present via apt. If a real install is needed, this still runs
-    plain pip (no extra flags) so a genuinely externally-managed environment
-    surfaces its own actionable error instead of being silently overridden.
+    plain pip (no extra flags) first so a genuinely externally-managed
+    environment surfaces its own actionable error rather than being silently
+    overridden -- but if pip specifically refuses with
+    'externally-managed-environment', self-heal by creating a dedicated venv
+    (never --break-system-packages, consistent with every other qimsdk skill's
+    install convention) and re-executing this script under that venv's
+    interpreter, so the one-time PEP 668 failure doesn't require manual
+    `python3 -m venv` intervention on every fresh host.
     """
     try:
         import paramiko  # noqa: F401
@@ -217,11 +238,45 @@ def install_requirements(requirements_path):
          '--quiet', '--disable-pip-version-check'],
         capture_output=True, text=True, timeout=60
     )
-    if result.returncode != 0:
+    if result.returncode == 0:
+        return True, f'paramiko installed from {requirements_path.name}'
+
+    if 'externally-managed-environment' not in result.stderr:
         return False, (
             f'pip install failed:\n{result.stderr.strip()}'
         )
-    return True, f'paramiko installed from {requirements_path.name}'
+
+    if os.environ.get('_QIMSDK_DEPLOY_VENV_RETRY') == '1':
+        return False, (
+            'pip install still failing inside the dedicated venv:\n'
+            f'{result.stderr.strip()}'
+        )
+
+    venv_dir = pathlib.Path.home() / '.cache' / 'qimsdk-deploy' / '.venv'
+    venv_py = venv_dir / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python3')
+    if not venv_py.exists():
+        venv_result = subprocess.run(
+            [sys.executable, '-m', 'venv', str(venv_dir)],
+            capture_output=True, text=True, timeout=60,
+        )
+        if venv_result.returncode != 0:
+            return False, (
+                f'externally-managed-environment: tried to self-heal with a venv at '
+                f'{venv_dir} but venv creation failed:\n{venv_result.stderr.strip()}'
+            )
+    install_result = subprocess.run(
+        [str(venv_py), '-m', 'pip', 'install', '-r', str(requirements_path),
+         '--quiet', '--disable-pip-version-check'],
+        capture_output=True, text=True, timeout=60,
+    )
+    if install_result.returncode != 0:
+        return False, (
+            f'externally-managed-environment: self-heal venv install failed:\n'
+            f'{install_result.stderr.strip()}'
+        )
+
+    os.environ['_QIMSDK_DEPLOY_VENV_RETRY'] = '1'
+    os.execv(str(venv_py), [str(venv_py)] + sys.argv)
 
 
 def check_imports():
@@ -460,7 +515,15 @@ def check_linux_workstation_auth_method(linux_workstation_key, linux_workstation
 
 def check_ssh_login(host, user, password, host_key, timeout=10, key_path=None):
     """
-    SSH login check. Returns (ok, message, device_info_lines[, key_warn]).
+    SSH login check. Returns a fixed 5-tuple:
+        (ok, message, device_info_lines, key_warn_or_None, client_or_None)
+
+    On success the paramiko client is returned STILL OPEN so the caller can reuse
+    it for the mode-specific device checks — this avoids a second full SSH
+    handshake to the same device (the dominant preflight cost on password auth).
+    The caller is responsible for closing it. On any failure the client slot is
+    None.
+
     Tries key auth first if key_path provided, falls back to password.
     Connects with AutoAddPolicy, then compares the actual server fingerprint
     against the configured HOST_KEY. Surfaces a WARN if they don't match.
@@ -471,7 +534,7 @@ def check_ssh_login(host, user, password, host_key, timeout=10, key_path=None):
         import warnings
         warnings.filterwarnings('ignore', category=UserWarning, module='paramiko')
     except ImportError:
-        return False, 'paramiko not available — run pip install again', []
+        return False, 'paramiko not available — run pip install again', [], None, None
 
     use_key = bool(key_path and pathlib.Path(key_path).expanduser().exists())
 
@@ -492,15 +555,15 @@ def check_ssh_login(host, user, password, host_key, timeout=10, key_path=None):
             if use_key else
             ' Try key auth: see ssh-setup.md.'
         )
-        return False, f'SSH {auth_type} authentication failed for {user}@{host}.{fallback}', []
+        return False, f'SSH {auth_type} authentication failed for {user}@{host}.{fallback}', [], None, None
     except paramiko.SSHException as e:
         return False, (
             f'SSH error connecting to {host}: {e}.'
-        ), []
+        ), [], None, None
     except Exception as e:
         return False, (
             f'SSH connection to {host} failed: {e}.'
-        ), []
+        ), [], None, None
 
     # Verify host key fingerprint
     key_warn = None
@@ -535,15 +598,14 @@ def check_ssh_login(host, user, password, host_key, timeout=10, key_path=None):
         info_lines = raw.splitlines()
     except Exception:
         info_lines = ['(could not read device info)']
-    finally:
-        client.close()
+    # NOTE: client is intentionally left OPEN and returned so the caller can reuse
+    # it for the mode-specific device checks (one handshake instead of two). The
+    # caller closes it in its finally block.
 
     auth_label = f'key ({pathlib.Path(key_path).expanduser().name})' if use_key else 'password'
     msg = f'SSH login OK as {user}@{host} ({auth_label})'
-    if key_warn:
-        # Return ok=True but attach the warning so the caller can surface it
-        return True, msg, info_lines, key_warn
-    return True, msg, info_lines
+    # ok=True; attach key_warn (or None) and the live client as fixed positions.
+    return True, msg, info_lines, (key_warn or None), client
 
 
 # ── Config helpers ────────────────────────────────────────────────────────────
@@ -572,6 +634,126 @@ def _ssh_run(client, cmd, timeout=10):
     """Run a command on an open SSH client. Returns stdout string."""
     _, stdout, _ = client.exec_command(cmd, timeout=timeout)
     return stdout.read().decode('utf-8', errors='replace').strip()
+
+
+# ── Opt-in session preflight cache (batch/eval fast path) ─────────────────────
+# Default OFF. When QIMSDK_DEPLOY_FAST_PREFLIGHT is truthy, a full preflight that
+# PASSES writes a short-lived marker keyed by (mode + the exact credential set in
+# the environment). A subsequent preflight for the SAME mode+config within the TTL
+# is skipped entirely — the batch/eval case where N artifacts would otherwise each
+# re-run the full handshake suite. The full preflight remains the default; the
+# deploy scripts still open their own connection and fail-fast if the device went
+# away, so a stale cache can never cause a silent bad deploy.
+
+_PREFLIGHT_TTL = int(os.environ.get('QIMSDK_DEPLOY_FAST_PREFLIGHT_TTL', '300') or '300')
+
+
+def _fast_preflight_enabled():
+    return os.environ.get('QIMSDK_DEPLOY_FAST_PREFLIGHT', '').strip().lower() not in ('', '0', 'false', 'no')
+
+
+def _preflight_cache_fingerprint(mode):
+    """Hash of mode + the credentials that would change what preflight verifies.
+    The hash (not the values) is all that touches disk — no secrets are written."""
+    keys = ['DEVICE_IP', 'DEVICE_USER', 'DEVICE_PASSWORD', 'DEVICE_KEY', 'HOST_KEY']
+    if mode in ('C', 'D'):
+        keys += ['LINUX_WORKSTATION_HOST', 'LINUX_WORKSTATION_USER', 'LINUX_WORKSTATION_PORT',
+                 'LINUX_WORKSTATION_KEY', 'LINUX_WORKSTATION_PASSWORD', 'LINUX_WORKSTATION_BUILD_DIR']
+    h = hashlib.sha256(mode.encode())
+    for k in keys:
+        h.update(b'\x00' + k.encode() + b'=' + os.environ.get(k, '').encode('utf-8', 'replace'))
+    return h.hexdigest()[:16]
+
+
+def _preflight_cache_file(mode):
+    base = pathlib.Path(tempfile.gettempdir()) / 'qimsdk_deploy_preflight_cache'
+    return base / f'preflight_{mode}_{_preflight_cache_fingerprint(mode)}.json'
+
+
+def _preflight_cache_fresh(mode):
+    """Return (fresh, age_seconds) — fresh=True iff a PASS marker exists and is < TTL old."""
+    f = _preflight_cache_file(mode)
+    try:
+        if not f.exists():
+            return False, None
+        data = json.loads(f.read_text(encoding='utf-8'))
+        age = time.time() - float(data.get('ts', 0))
+        if data.get('ok') and 0 <= age < _PREFLIGHT_TTL:
+            return True, int(age)
+    except Exception:
+        return False, None
+    return False, None
+
+
+def _preflight_cache_write(mode):
+    f = _preflight_cache_file(mode)
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({'ts': time.time(), 'ok': True, 'mode': mode}), encoding='utf-8')
+    except Exception:
+        pass  # cache is best-effort; a write failure just means no fast path next time
+
+
+# ── Device probe commands (single source of truth) ────────────────────────────
+# These exact strings are used both by the individual check_* functions (their
+# fallback, one-round-trip path) and by _batch_probe (which runs several of them
+# in ONE round-trip). Keeping them here means the batched and non-batched paths
+# can never drift apart.
+
+_DEFAULT_OUTPUT_DIR = '/home/ubuntu/Downloads/qimsdk_samples/media/output'
+
+_CMD_UNAME      = 'uname -s && uname -m'
+_CMD_TIMEOUT    = 'which timeout 2>&1'
+_CMD_GST_LAUNCH = 'which gst-launch-1.0 2>&1 && gst-launch-1.0 --version 2>&1 | head -2'
+_CMD_CAM_SERVER = 'systemctl is-active cam-server 2>&1'
+_CMD_PY3        = 'python3 --version 2>&1'
+_CMD_QIMSDK     = 'python3 -c "from qimsdk import Pipeline; print(\'qimsdk ok\')" 2>&1'
+# Mode D runtime lib: look only where it actually installs. The old command also ran
+# `find /` as a fallback, which walks the WHOLE rootfs (~1.4s) when the lib is absent
+# — a bounded lib-dir search is instant and loses no real signal.
+_CMD_LIB_APPBUILDER = ('ls /usr/lib/libqimsdk-app-builder.so* /lib/libqimsdk-app-builder.so* '
+                       '/usr/local/lib/libqimsdk-app-builder.so* 2>/dev/null | head -1')
+
+
+def _cmd_mkdir_out(output_dir):
+    return f'mkdir -p {output_dir} && echo OK || echo FAIL'
+
+
+def _cmd_disk(output_dir):
+    return (f'df -BM {output_dir} 2>/dev/null || df -BM $(dirname {output_dir}) '
+            f'2>/dev/null || df -BM /home')
+
+
+def _batch_probe(client, items, timeout=20):
+    """Run several independent read-only probes in a SINGLE SSH round-trip.
+
+    `items` is a list of (key, command) pairs. Each command runs in its own
+    subshell, separated by a unique marker line, so one exec_command call gathers
+    all outputs instead of paying one channel round-trip per probe. Returns
+    {key: output_text} where each value is exactly what that command printed to
+    stdout (with its own `2>&1` folds intact) — i.e. identical to what the
+    standalone check would have read.
+    """
+    marker = '<<<@@PFPROBE@@>>>'
+    parts = []
+    for key, cmd in items:
+        parts.append(f'echo "{marker}{key}"')
+        parts.append(f'( {cmd} )')
+    script = ' ; '.join(parts)
+    raw = _ssh_run(client, 'bash -c ' + shlex.quote(script), timeout=timeout)
+
+    out, cur, buf = {}, None, []
+    for line in raw.splitlines():
+        if line.startswith(marker):
+            if cur is not None:
+                out[cur] = '\n'.join(buf).strip()
+            cur = line[len(marker):].strip()
+            buf = []
+        else:
+            buf.append(line)
+    if cur is not None:
+        out[cur] = '\n'.join(buf).strip()
+    return out
 
 
 def check_device_cmake(client):
@@ -621,8 +803,9 @@ def check_device_sudo(client, password):
     return True, 'sudo access confirmed'
 
 
-def check_device_timeout(client):
-    out = _ssh_run(client, 'which timeout 2>&1')
+def check_device_timeout(client, out=None):
+    if out is None:
+        out = _ssh_run(client, _CMD_TIMEOUT)
     if out.startswith('/'):
         return True, f'timeout found at {out}'
     return False, (
@@ -641,9 +824,10 @@ def check_device_build_dir(client, source_root):
     )
 
 
-def check_device_output_dir(client, output_dir='/home/ubuntu/Downloads/qimsdk_samples/media/output'):
+def check_device_output_dir(client, output_dir=_DEFAULT_OUTPUT_DIR, out=None):
     """Ensure output directory exists on device (mkdir -p — safe even if already there)."""
-    out = _ssh_run(client, f'mkdir -p {output_dir} && echo OK || echo FAIL')
+    if out is None:
+        out = _ssh_run(client, _cmd_mkdir_out(output_dir))
     if 'OK' in out:
         return True, f'{output_dir} ready (mkdir -p)'
     return False, (
@@ -651,9 +835,10 @@ def check_device_output_dir(client, output_dir='/home/ubuntu/Downloads/qimsdk_sa
     )
 
 
-def check_device_cam_server(client):
+def check_device_cam_server(client, out=None):
     """WARN-only: check cam-server is active (it gets restarted before every run anyway)."""
-    out = _ssh_run(client, 'systemctl is-active cam-server 2>&1')
+    if out is None:
+        out = _ssh_run(client, _CMD_CAM_SERVER)
     if 'active' in out and 'inactive' not in out:
         return True, f'cam-server is active'
     return False, (
@@ -697,9 +882,10 @@ def check_artifact_files_on_device(client, artifact_path):
     return results
 
 
-def check_device_gst_launch(client):
+def check_device_gst_launch(client, out=None):
     """Verify gst-launch-1.0 is installed and return its version."""
-    out = _ssh_run(client, 'which gst-launch-1.0 2>&1 && gst-launch-1.0 --version 2>&1 | head -2')
+    if out is None:
+        out = _ssh_run(client, _CMD_GST_LAUNCH)
     if 'gst-launch-1.0' in out and ('version' in out.lower() or out.startswith('/')):
         version_line = next((l for l in out.splitlines() if 'version' in l.lower()), out.splitlines()[0])
         return True, f'gst-launch-1.0 found: {version_line.strip()}'
@@ -708,14 +894,11 @@ def check_device_gst_launch(client):
     )
 
 
-def check_device_disk_space(client, output_dir='/home/ubuntu/Downloads/qimsdk_samples/media/output', min_mb=500):
+def check_device_disk_space(client, output_dir=_DEFAULT_OUTPUT_DIR, min_mb=500, out=None):
     """WARN if available disk space at output dir is less than min_mb MB."""
     # Get the filesystem where output_dir lives (or its closest existing parent)
-    out = _ssh_run(
-        client,
-        f'df -BM {output_dir} 2>/dev/null || df -BM $(dirname {output_dir}) 2>/dev/null || df -BM /home',
-        timeout=10
-    )
+    if out is None:
+        out = _ssh_run(client, _cmd_disk(output_dir), timeout=10)
     for line in out.splitlines():
         parts = line.split()
         if len(parts) >= 4 and parts[3].endswith('M'):
@@ -936,16 +1119,22 @@ def _linux_workstation_client(host, user, key_path=None, password=None, timeout=
         return None, f'SSH to Linux workstation {host}:{port} failed: {e}.'
 
 
-def check_linux_workstation_ssh(host, user, key_path, password=None, timeout=10, port=22):
-    """SSH login + ls $HOME to confirm filesystem access. Returns (ok, msg, home_ls_lines)."""
+def check_linux_workstation_ssh(host, user, key_path, password=None, timeout=10, port=22, client=None):
+    """SSH login + ls $HOME to confirm filesystem access. Returns (ok, msg, home_ls_lines).
+
+    If `client` is supplied it is reused (one pooled workstation connection across
+    all Mode C/D checks) and left open; otherwise a client is opened and closed here.
+    """
     try:
         import paramiko
     except ImportError:
         return False, 'paramiko not available', []
 
-    client, err = _linux_workstation_client(host, user, key_path, password, timeout, port=port)
-    if client is None:
-        return False, err, []
+    _owned = client is None
+    if _owned:
+        client, err = _linux_workstation_client(host, user, key_path, password, timeout, port=port)
+        if client is None:
+            return False, err, []
 
     ls_lines = []
     try:
@@ -954,26 +1143,30 @@ def check_linux_workstation_ssh(host, user, key_path, password=None, timeout=10,
     except Exception:
         ls_lines = ['(could not ls home directory)']
     finally:
-        client.close()
+        if _owned:
+            client.close()
 
     return True, f'SSH login OK as {user}@{host}:{port}', ls_lines
 
 
-def check_sdk_env(host, user, key_path, build_dir, password=None, timeout=15, port=22):
+def check_sdk_env(host, user, key_path, build_dir, password=None, timeout=15, port=22, client=None):
     """
     Verify SDK env script exists in build_dir and compiler works.
 
     The env-setup script name is version-specific (e.g.
     environment-setup-armv8-2a-qcom-linux), so it is discovered by glob.
+    If `client` is supplied it is reused and left open.
     """
     try:
         import paramiko
     except ImportError:
         return False, 'paramiko not available'
 
-    client, err = _linux_workstation_client(host, user, key_path, password, timeout, port=port)
-    if client is None:
-        return False, f'Could not connect to Linux workstation to check SDK: {err}'
+    _owned = client is None
+    if _owned:
+        client, err = _linux_workstation_client(host, user, key_path, password, timeout, port=port)
+        if client is None:
+            return False, f'Could not connect to Linux workstation to check SDK: {err}'
 
     try:
         sdk_dir = f'{build_dir}/qcom-sdk'
@@ -1025,10 +1218,11 @@ def check_sdk_env(host, user, key_path, build_dir, password=None, timeout=15, po
             return True, f'SDK validated ({env_script}): {out}'
         return False, f'SDK env script found at {env_script} but compiler not working. Output: {out!r}.'
     finally:
-        client.close()
+        if _owned:
+            client.close()
 
 
-def check_qimsdk_sdk_env(host, user, key_path, build_dir, password=None, timeout=20, port=22):
+def check_qimsdk_sdk_env(host, user, key_path, build_dir, password=None, timeout=20, port=22, client=None):
     """
     Mode D: verify the Yocto standard SDK is installed under {build_dir}/qcom-sdk,
     that the cross C++ compiler works, and that libqimsdk-app-builder + qimsdk.h resolve
@@ -1044,9 +1238,11 @@ def check_qimsdk_sdk_env(host, user, key_path, build_dir, password=None, timeout
     except ImportError:
         return False, 'paramiko not available', 'fail'
 
-    client, err = _linux_workstation_client(host, user, key_path, password, timeout, port=port)
-    if client is None:
-        return False, f'Could not connect to workstation to check SDK: {err}', 'fail'
+    _owned = client is None
+    if _owned:
+        client, err = _linux_workstation_client(host, user, key_path, password, timeout, port=port)
+        if client is None:
+            return False, f'Could not connect to workstation to check SDK: {err}', 'fail'
 
     try:
         sdk_dir = f'{build_dir}/qcom-sdk'
@@ -1115,10 +1311,11 @@ def check_qimsdk_sdk_env(host, user, key_path, build_dir, password=None, timeout
             ), 'warn'
         return False, f'SDK env found at {env_script} but cross compiler not working. Probe: {probe!r}', 'fail'
     finally:
-        client.close()
+        if _owned:
+            client.close()
 
 
-def check_linux_workstation_disk(host, user, key_path, build_dir=None, password=None, timeout=10, port=22):
+def check_linux_workstation_disk(host, user, key_path, build_dir=None, password=None, timeout=10, port=22, client=None):
     """
     Check available disk space on Linux workstation.
     SDK ~5GB + imsdk repo ~500MB + build artifacts ~2GB = ~7.5GB needed.
@@ -1129,9 +1326,11 @@ def check_linux_workstation_disk(host, user, key_path, build_dir=None, password=
     except ImportError:
         return False, 'paramiko not available'
 
-    client, err = _linux_workstation_client(host, user, key_path, password, timeout, port=port)
-    if client is None:
-        return False, f'Could not connect to Linux workstation to check disk: {err}'
+    _owned = client is None
+    if _owned:
+        client, err = _linux_workstation_client(host, user, key_path, password, timeout, port=port)
+        if client is None:
+            return False, f'Could not connect to Linux workstation to check disk: {err}'
 
     try:
         # Check the filesystem the build will actually use, fall back to $HOME
@@ -1157,19 +1356,22 @@ def check_linux_workstation_disk(host, user, key_path, build_dir=None, password=
                     continue
         return False, 'Could not parse disk space from df output — verify manually.', 'warn'
     finally:
-        client.close()
+        if _owned:
+            client.close()
 
 
-def check_linux_workstation_imsdk_dir(host, user, key_path, imsdk_dir, password=None, timeout=10, port=22):
+def check_linux_workstation_imsdk_dir(host, user, key_path, imsdk_dir, password=None, timeout=10, port=22, client=None):
     """Verify qimsdk exists at imsdk_dir and ls gstreamer/gst-sample-apps."""
     try:
         import paramiko
     except ImportError:
         return False, 'paramiko not available'
 
-    client, err = _linux_workstation_client(host, user, key_path, password, timeout, port=port)
-    if client is None:
-        return False, f'Could not connect to Linux workstation to check imsdk dir: {err}'
+    _owned = client is None
+    if _owned:
+        client, err = _linux_workstation_client(host, user, key_path, password, timeout, port=port)
+        if client is None:
+            return False, f'Could not connect to Linux workstation to check imsdk dir: {err}'
 
     try:
         exists = _ssh_run(
@@ -1183,10 +1385,11 @@ def check_linux_workstation_imsdk_dir(host, user, key_path, imsdk_dir, password=
         ls_out = _ssh_run(client, f'ls {imsdk_dir}/gstreamer/gst-sample-apps 2>&1 | head -5')
         return True, f'{imsdk_dir}/gstreamer/gst-sample-apps/ found:\n       {ls_out.replace(chr(10), chr(10) + "       ")}'
     finally:
-        client.close()
+        if _owned:
+            client.close()
 
 
-def check_linux_workstation_path_exists(host, user, key_path, path, password=None, timeout=10, port=22):
+def check_linux_workstation_path_exists(host, user, key_path, path, password=None, timeout=10, port=22, client=None):
     """Verify a specific file exists on the workstation (e.g. LINUX_WORKSTATION_SDK_PATH).
     Wrapped in bash -c so it works regardless of the remote login shell (tcsh/sh/bash)."""
     try:
@@ -1194,9 +1397,11 @@ def check_linux_workstation_path_exists(host, user, key_path, path, password=Non
     except ImportError:
         return False, 'paramiko not available'
 
-    client, err = _linux_workstation_client(host, user, key_path, password, timeout, port=port)
-    if client is None:
-        return False, f'Could not connect to workstation to check path: {err}'
+    _owned = client is None
+    if _owned:
+        client, err = _linux_workstation_client(host, user, key_path, password, timeout, port=port)
+        if client is None:
+            return False, f'Could not connect to workstation to check path: {err}'
 
     try:
         out = _ssh_run(client, f"bash -c \"test -f '{path}' && echo EXISTS || echo NOT_EXISTS\"")
@@ -1204,7 +1409,8 @@ def check_linux_workstation_path_exists(host, user, key_path, path, password=Non
             return True, f'{path} found on workstation'
         return False, f'{path} not found on workstation'
     finally:
-        client.close()
+        if _owned:
+            client.close()
 
 
 # ── Main report ───────────────────────────────────────────────────────────────
@@ -1217,6 +1423,16 @@ def run(mode, device_ip, device_user, host_key,
         artifact_path, output_dir,
         linux_workstation_imsdk_path=None,
         linux_workstation_sdk_path=None):
+
+    # ── 0. Opt-in fast path — skip a redundant full preflight in a batch ──────
+    if _fast_preflight_enabled():
+        fresh, age = _preflight_cache_fresh(mode)
+        if fresh:
+            print(f'  [fast]  Preflight skipped for Mode {mode} — a full preflight passed {age}s '
+                  f'ago for this exact configs/.env (QIMSDK_DEPLOY_FAST_PREFLIGHT set; TTL '
+                  f'{_PREFLIGHT_TTL}s). Unset it, or wait out the TTL, to force a full check.',
+                  flush=True)
+            return 0
 
     requirements_path = pathlib.Path(__file__).parent / 'requirements.txt'
     all_ok = True
@@ -1346,10 +1562,8 @@ def run(mode, device_ip, device_user, host_key,
         stop()
 
     password = os.environ.get('DEVICE_PASSWORD', '') or None
-    ssh_result = check_ssh_login(device_ip, device_user, password, host_key, key_path=device_key)
-    ssh_ok, ssh_msg = ssh_result[0], ssh_result[1]
-    device_info = ssh_result[2]
-    key_warn = ssh_result[3] if len(ssh_result) == 4 else None
+    ssh_ok, ssh_msg, device_info, key_warn, device_client = check_ssh_login(
+        device_ip, device_user, password, host_key, key_path=device_key)
     add(ok(ssh_msg) if ssh_ok else fail(ssh_msg))
     if key_warn:
         add(warn(key_warn))
@@ -1363,27 +1577,59 @@ def run(mode, device_ip, device_user, host_key,
         add(indent(line))
     add('')
 
-    # ── 9. Mode-specific device checks via shared SSH client ─────────────────
-    try:
-        import paramiko
-        _use_key = bool(device_key and pathlib.Path(device_key).expanduser().exists())
-        device_client = paramiko.SSHClient()
-        device_client.set_missing_host_key_policy(paramiko.WarningPolicy())
-        device_client.connect(
-            hostname=device_ip, username=device_user,
-            key_filename=str(pathlib.Path(device_key).expanduser()) if _use_key else None,
-            password=password if not _use_key else None,
-            timeout=10, allow_agent=False, look_for_keys=False,
-        )
-    except Exception as e:
-        add(fail(f'Could not open SSH session for device checks: {e}'))
+    # ── 9. Mode-specific device checks via the SAME SSH client ───────────────
+    # Reuse the connection check_ssh_login already opened — one handshake, not two.
+    if device_client is None:
+        add(fail('Could not open SSH session for device checks (login client missing).'))
         stop()
 
     try:
         # ── 9a. Device OS check (all modes) ──────────────────────────────────
+        # Mode A batches OS + all its read-only device probes into ONE round-trip
+        # (see below); other modes keep the standalone OS check.
         section('Device OS')
         expected_distro = 'ubuntu' if mode == 'B' else None
-        os_ok, os_msg = check_device_os(device_client, expected_distro=expected_distro)
+        mode_a_probes = None
+        mode_p_probes = None
+        mode_cd_probes = None
+        if mode == 'A':
+            mode_a_probes = _batch_probe(device_client, [
+                ('os',      _CMD_UNAME),
+                ('timeout', _CMD_TIMEOUT),
+                ('gst',     _CMD_GST_LAUNCH),
+                ('outdir',  _cmd_mkdir_out(_DEFAULT_OUTPUT_DIR)),
+                ('disk',    _cmd_disk(_DEFAULT_OUTPUT_DIR)),
+                ('cam',     _CMD_CAM_SERVER),
+            ])
+            os_ok, os_msg = check_device_os(device_client, expected_distro=None,
+                                            out=mode_a_probes.get('os'))
+        elif mode == 'P':
+            mode_p_probes = _batch_probe(device_client, [
+                ('os',      _CMD_UNAME),
+                ('py',      _CMD_PY3),
+                ('qimsdk',  _CMD_QIMSDK),
+                ('timeout', _CMD_TIMEOUT),
+                ('outdir',  _cmd_mkdir_out(_DEFAULT_OUTPUT_DIR)),
+                ('disk',    _cmd_disk(_DEFAULT_OUTPUT_DIR)),
+                ('cam',     _CMD_CAM_SERVER),
+            ])
+            os_ok, os_msg = check_device_os(device_client, expected_distro=None,
+                                            out=mode_p_probes.get('os'))
+        elif mode in ('C', 'D'):
+            # Same one-round-trip batching A/P use. usr_bin_writable is NOT here —
+            # it is stateful (touch -> maybe remount -> re-verify), kept standalone.
+            cd_items = [
+                ('os',      _CMD_UNAME),
+                ('timeout', _CMD_TIMEOUT),
+                ('outdir',  _cmd_mkdir_out(_DEFAULT_OUTPUT_DIR)),
+            ]
+            if mode == 'D':
+                cd_items += [('lib', _CMD_LIB_APPBUILDER), ('cam', _CMD_CAM_SERVER)]
+            mode_cd_probes = _batch_probe(device_client, cd_items)
+            os_ok, os_msg = check_device_os(device_client, expected_distro=None,
+                                            out=mode_cd_probes.get('os'))
+        else:
+            os_ok, os_msg = check_device_os(device_client, expected_distro=expected_distro)
         add(ok(os_msg) if os_ok else fail(os_msg))
         if not os_ok:
             all_ok = False
@@ -1454,24 +1700,26 @@ def run(mode, device_ip, device_user, host_key,
         elif mode == 'A':
             section('Mode A — Device Checks')
 
-            t_ok, t_msg = check_device_timeout(device_client)
+            # All five probes below were already gathered in the single batched
+            # round-trip above (mode_a_probes) — pass each check its slice via out=.
+            t_ok, t_msg = check_device_timeout(device_client, out=mode_a_probes.get('timeout'))
             add(ok(t_msg) if t_ok else fail(t_msg))
             if not t_ok:
                 all_ok = False
 
             # gst-launch-1.0 — FAIL if missing (Mode A cannot work without it)
-            gst_ok, gst_msg = check_device_gst_launch(device_client)
+            gst_ok, gst_msg = check_device_gst_launch(device_client, out=mode_a_probes.get('gst'))
             add(ok(gst_msg) if gst_ok else fail(gst_msg))
             if not gst_ok:
                 all_ok = False
 
-            odev_ok, odev_msg = check_device_output_dir(device_client)
+            odev_ok, odev_msg = check_device_output_dir(device_client, out=mode_a_probes.get('outdir'))
             add(ok(odev_msg) if odev_ok else fail(odev_msg))
             if not odev_ok:
                 all_ok = False
 
             # disk space — WARN if low
-            disk_result = check_device_disk_space(device_client)
+            disk_result = check_device_disk_space(device_client, out=mode_a_probes.get('disk'))
             disk_ok, disk_msg = disk_result[0], disk_result[1]
             is_disk_warn = len(disk_result) == 3 and disk_result[2] == 'warn'
             add(ok(disk_msg) if disk_ok else (warn(disk_msg) if is_disk_warn else fail(disk_msg)))
@@ -1479,7 +1727,7 @@ def run(mode, device_ip, device_user, host_key,
                 all_ok = False
 
             # cam-server — WARN only
-            cam_ok, cam_msg = check_device_cam_server(device_client)
+            cam_ok, cam_msg = check_device_cam_server(device_client, out=mode_a_probes.get('cam'))
             add(ok(cam_msg) if cam_ok else warn(cam_msg))
 
             # Artifact file/model check — only when artifact path was provided
@@ -1520,7 +1768,9 @@ def run(mode, device_ip, device_user, host_key,
         elif mode == 'C':
             section('Mode C — Device Checks')
 
-            t_ok, t_msg = check_device_timeout(device_client)
+            # timeout + output-dir came from the single batched probe above;
+            # usr_bin_writable stays standalone (stateful: touch/remount/verify).
+            t_ok, t_msg = check_device_timeout(device_client, out=mode_cd_probes.get('timeout'))
             add(ok(t_msg) if t_ok else fail(t_msg))
             if not t_ok:
                 all_ok = False
@@ -1532,7 +1782,7 @@ def run(mode, device_ip, device_user, host_key,
             if not usr_ok:
                 all_ok = False
 
-            odev_ok, odev_msg = check_device_output_dir(device_client)
+            odev_ok, odev_msg = check_device_output_dir(device_client, out=mode_cd_probes.get('outdir'))
             add(ok(odev_msg) if odev_ok else fail(odev_msg))
             if not odev_ok:
                 all_ok = False
@@ -1540,7 +1790,9 @@ def run(mode, device_ip, device_user, host_key,
         elif mode == 'D':
             section('Mode D — Device Checks (C++ SDK app)')
 
-            t_ok, t_msg = check_device_timeout(device_client)
+            # timeout + output-dir + lib + cam came from the single batched probe
+            # above; usr_bin_writable stays standalone (stateful).
+            t_ok, t_msg = check_device_timeout(device_client, out=mode_cd_probes.get('timeout'))
             add(ok(t_msg) if t_ok else fail(t_msg))
             if not t_ok:
                 all_ok = False
@@ -1552,20 +1804,16 @@ def run(mode, device_ip, device_user, host_key,
             if not usr_ok:
                 all_ok = False
 
-            odev_ok, odev_msg = check_device_output_dir(device_client)
+            odev_ok, odev_msg = check_device_output_dir(device_client, out=mode_cd_probes.get('outdir'))
             add(ok(odev_msg) if odev_ok else fail(odev_msg))
             if not odev_ok:
                 all_ok = False
 
             # Runtime lib: a cpp-app-builder binary dynamically links
             # libqimsdk-app-builder.so.1. If it's absent the binary won't start —
-            # WARN (device-provisioning issue, not a build problem) so the user
-            # can install the C++ IMSDK runtime.
-            lib_out = _ssh_run(
-                device_client,
-                'ls /usr/lib/libqimsdk-app-builder.so* 2>/dev/null | head -1; '
-                'find / -name "libqimsdk-app-builder.so*" 2>/dev/null | head -1'
-            )
+            # WARN (device-provisioning issue, not a build problem). Gathered in the
+            # batch above via _CMD_LIB_APPBUILDER (bounded lib-dir search, no `find /`).
+            lib_out = (mode_cd_probes.get('lib') or '')
             if 'libqimsdk-app-builder.so' in lib_out:
                 add(ok(f'libqimsdk-app-builder runtime present: {lib_out.strip().splitlines()[0]}'))
             else:
@@ -1576,14 +1824,15 @@ def run(mode, device_ip, device_user, host_key,
                 ))
 
             # cam-server — WARN only (restarted before every camera run anyway)
-            cam_ok, cam_msg = check_device_cam_server(device_client)
+            cam_ok, cam_msg = check_device_cam_server(device_client, out=mode_cd_probes.get('cam'))
             add(ok(cam_msg) if cam_ok else warn(cam_msg))
 
         elif mode == 'P':
             section('Mode P — Python App Device Checks')
 
+            # All probes below were gathered in the single batched round-trip above.
             # python3 installed — FAIL if missing
-            py_out = _ssh_run(device_client, 'python3 --version 2>&1')
+            py_out = (mode_p_probes.get('py') or '').strip()
             py_ok = 'Python' in py_out and '3.' in py_out
             add(ok(f'python3: {py_out.strip()}') if py_ok
                 else fail('python3 not found on device. Install Python 3.'))
@@ -1595,8 +1844,7 @@ def run(mode, device_ip, device_user, host_key,
             # ModuleNotFoundError, Python's traceback echoes the failing source line
             # (which contains the same 'qimsdk ok' marker text as source, not output),
             # so a bare substring check false-positives on the traceback itself.
-            qimsdk_out = _ssh_run(device_client,
-                'python3 -c "from qimsdk import Pipeline; print(\'qimsdk ok\')" 2>&1')
+            qimsdk_out = (mode_p_probes.get('qimsdk') or '')
             qimsdk_last_line = qimsdk_out.strip().splitlines()[-1].strip() if qimsdk_out.strip() else ''
             qimsdk_ok = qimsdk_last_line == 'qimsdk ok'
             add(ok('qimsdk (Pipeline) importable') if qimsdk_ok
@@ -1609,19 +1857,19 @@ def run(mode, device_ip, device_user, host_key,
                 all_ok = False
 
             # timeout command
-            t_ok, t_msg = check_device_timeout(device_client)
+            t_ok, t_msg = check_device_timeout(device_client, out=mode_p_probes.get('timeout'))
             add(ok(t_msg) if t_ok else fail(t_msg))
             if not t_ok:
                 all_ok = False
 
             # output dir writable
-            odev_ok, odev_msg = check_device_output_dir(device_client)
+            odev_ok, odev_msg = check_device_output_dir(device_client, out=mode_p_probes.get('outdir'))
             add(ok(odev_msg) if odev_ok else fail(odev_msg))
             if not odev_ok:
                 all_ok = False
 
             # disk space — WARN
-            disk_result = check_device_disk_space(device_client)
+            disk_result = check_device_disk_space(device_client, out=mode_p_probes.get('disk'))
             disk_ok, disk_msg = disk_result[0], disk_result[1]
             is_disk_warn = len(disk_result) == 3 and disk_result[2] == 'warn'
             add(ok(disk_msg) if disk_ok else (warn(disk_msg) if is_disk_warn else fail(disk_msg)))
@@ -1629,7 +1877,7 @@ def run(mode, device_ip, device_user, host_key,
                 all_ok = False
 
             # cam-server — WARN only
-            cam_ok, cam_msg = check_device_cam_server(device_client)
+            cam_ok, cam_msg = check_device_cam_server(device_client, out=mode_p_probes.get('cam'))
             add(ok(cam_msg) if cam_ok else warn(cam_msg))
 
             # Artifact input files on device (if artifact path provided)
@@ -1738,59 +1986,73 @@ def run(mode, device_ip, device_user, host_key,
             if not dc_tcp_ok:
                 all_ok = False
             else:
-                dc_ssh_ok, dc_ssh_msg, dc_ls = check_linux_workstation_ssh(
+                # Open ONE workstation connection and reuse it for every check below
+                # (was 4 separate handshakes — ssh, sdk_env, disk, imsdk_dir).
+                ws_client, ws_err = _linux_workstation_client(
                     linux_workstation_host, linux_workstation_user, linux_workstation_key_path,
-                    password=linux_workstation_password, port=linux_workstation_port
-                )
-                add(ok(dc_ssh_msg) if dc_ssh_ok else fail(dc_ssh_msg))
-                if not dc_ssh_ok:
+                    password=linux_workstation_password, port=linux_workstation_port)
+                if ws_client is None:
+                    add(fail(f'SSH login failed for {linux_workstation_user}@'
+                             f'{linux_workstation_host}:{linux_workstation_port}: {ws_err}'))
                     all_ok = False
                 else:
-                    add(bold('  Linux workstation home directory:'))
-                    for line in dc_ls:
-                        add(indent(line))
-                    add('')
-
-                    sdk_ok, sdk_msg = check_sdk_env(
+                  try:
+                    dc_ssh_ok, dc_ssh_msg, dc_ls = check_linux_workstation_ssh(
                         linux_workstation_host, linux_workstation_user, linux_workstation_key_path,
-                        linux_workstation_build_dir, password=linux_workstation_password,
-                        port=linux_workstation_port
+                        password=linux_workstation_password, port=linux_workstation_port,
+                        client=ws_client
                     )
-                    # SDK not found is INFO not FAIL — deploy auto-provisions from state 0
-                    add(ok(sdk_msg) if sdk_ok else warn(sdk_msg + ' — will be auto-provisioned on first deploy (download + install)'))
-
-                    disk_result = check_linux_workstation_disk(
-                        linux_workstation_host, linux_workstation_user, linux_workstation_key_path,
-                        build_dir=linux_workstation_build_dir,
-                        password=linux_workstation_password,
-                        port=linux_workstation_port
-                    )
-                    disk_ok, disk_msg = disk_result[0], disk_result[1]
-                    is_warn = len(disk_result) == 3 and disk_result[2] == 'warn'
-                    add(ok(disk_msg) if disk_ok else (warn(disk_msg) if is_warn else fail(disk_msg)))
-                    if not disk_ok and not is_warn:
+                    add(ok(dc_ssh_msg) if dc_ssh_ok else fail(dc_ssh_msg))
+                    if not dc_ssh_ok:
                         all_ok = False
+                    else:
+                        add(bold('  Linux workstation home directory:'))
+                        for line in dc_ls:
+                            add(indent(line))
+                        add('')
 
-                    # imsdk_dir: LINUX_WORKSTATION_IMSDK_PATH overrides the derived default
-                    derived_imsdk = linux_workstation_imsdk_path.rstrip('/') if linux_workstation_imsdk_path \
-                        else (f'{linux_workstation_build_dir}/qimsdk' if linux_workstation_build_dir else None)
-                    if derived_imsdk:
-                        imsdk_ok, imsdk_msg = check_linux_workstation_imsdk_dir(
+                        sdk_ok, sdk_msg = check_sdk_env(
                             linux_workstation_host, linux_workstation_user, linux_workstation_key_path,
-                            derived_imsdk, password=linux_workstation_password,
-                            port=linux_workstation_port
+                            linux_workstation_build_dir, password=linux_workstation_password,
+                            port=linux_workstation_port, client=ws_client
                         )
-                        if imsdk_ok:
-                            add(ok(imsdk_msg))
-                        elif linux_workstation_imsdk_path:
-                            # User pointed at a specific path — missing repo there is a real
-                            # problem, not something deploy will silently fix by cloning.
-                            add(fail(imsdk_msg + f' — LINUX_WORKSTATION_IMSDK_PATH is set to '
-                                                  f'{linux_workstation_imsdk_path}; check the path is correct.'))
+                        # SDK not found is INFO not FAIL — deploy auto-provisions from state 0
+                        add(ok(sdk_msg) if sdk_ok else warn(sdk_msg + ' — will be auto-provisioned on first deploy (download + install)'))
+
+                        disk_result = check_linux_workstation_disk(
+                            linux_workstation_host, linux_workstation_user, linux_workstation_key_path,
+                            build_dir=linux_workstation_build_dir,
+                            password=linux_workstation_password,
+                            port=linux_workstation_port, client=ws_client
+                        )
+                        disk_ok, disk_msg = disk_result[0], disk_result[1]
+                        is_warn = len(disk_result) == 3 and disk_result[2] == 'warn'
+                        add(ok(disk_msg) if disk_ok else (warn(disk_msg) if is_warn else fail(disk_msg)))
+                        if not disk_ok and not is_warn:
                             all_ok = False
-                        else:
-                            # No override — imsdk not found is INFO not FAIL — deploy auto-provisions via git clone
-                            add(warn(imsdk_msg + ' — will be auto-provisioned on first deploy (git clone)'))
+
+                        # imsdk_dir: LINUX_WORKSTATION_IMSDK_PATH overrides the derived default
+                        derived_imsdk = linux_workstation_imsdk_path.rstrip('/') if linux_workstation_imsdk_path \
+                            else (f'{linux_workstation_build_dir}/qimsdk' if linux_workstation_build_dir else None)
+                        if derived_imsdk:
+                            imsdk_ok, imsdk_msg = check_linux_workstation_imsdk_dir(
+                                linux_workstation_host, linux_workstation_user, linux_workstation_key_path,
+                                derived_imsdk, password=linux_workstation_password,
+                                port=linux_workstation_port, client=ws_client
+                            )
+                            if imsdk_ok:
+                                add(ok(imsdk_msg))
+                            elif linux_workstation_imsdk_path:
+                                # User pointed at a specific path — missing repo there is a real
+                                # problem, not something deploy will silently fix by cloning.
+                                add(fail(imsdk_msg + f' — LINUX_WORKSTATION_IMSDK_PATH is set to '
+                                                      f'{linux_workstation_imsdk_path}; check the path is correct.'))
+                                all_ok = False
+                            else:
+                                # No override — imsdk not found is INFO not FAIL — deploy auto-provisions via git clone
+                                add(warn(imsdk_msg + ' — will be auto-provisioned on first deploy (git clone)'))
+                  finally:
+                    ws_client.close()
 
     # ── 11. Mode D — workstation checks (Yocto SDK, standalone C++ build) ─────────
     if mode == 'D':
@@ -1813,62 +2075,75 @@ def run(mode, device_ip, device_user, host_key,
             if not dc_tcp_ok:
                 all_ok = False
             else:
-                dc_ssh_ok, dc_ssh_msg, dc_ls = check_linux_workstation_ssh(
+                # One pooled workstation connection for every Mode D check below.
+                ws_client, ws_err = _linux_workstation_client(
                     linux_workstation_host, linux_workstation_user, linux_workstation_key_path,
-                    password=linux_workstation_password, port=linux_workstation_port
-                )
-                add(ok(dc_ssh_msg) if dc_ssh_ok else fail(dc_ssh_msg))
-                if not dc_ssh_ok:
+                    password=linux_workstation_password, port=linux_workstation_port)
+                if ws_client is None:
+                    add(fail(f'SSH login failed for {linux_workstation_user}@'
+                             f'{linux_workstation_host}:{linux_workstation_port}: {ws_err}'))
                     all_ok = False
                 else:
-                    add(bold('  Workstation home directory:'))
-                    for line in dc_ls:
-                        add(indent(line))
-                    add('')
-
-                    # Yocto SDK + sysroot qimsdk-app-builder resolvability.
-                    sdk_ok, sdk_msg, sdk_sev = check_qimsdk_sdk_env(
+                  try:
+                    dc_ssh_ok, dc_ssh_msg, dc_ls = check_linux_workstation_ssh(
                         linux_workstation_host, linux_workstation_user, linux_workstation_key_path,
-                        linux_workstation_build_dir, password=linux_workstation_password,
-                        port=linux_workstation_port
+                        password=linux_workstation_password, port=linux_workstation_port,
+                        client=ws_client
                     )
-                    if sdk_sev == 'ok':
-                        add(ok(sdk_msg))
-                    elif sdk_sev == 'warn':
-                        # Not installed yet → auto-provisioned on first deploy. Where it
-                        # comes from depends on LINUX_WORKSTATION_SDK_PATH / _SDK_URL.
-                        if linux_workstation_sdk_path:
-                            # User pointed at a specific installer — verify it exists there.
-                            path_ok, path_msg = check_linux_workstation_path_exists(
-                                linux_workstation_host, linux_workstation_user, linux_workstation_key_path,
-                                linux_workstation_sdk_path, password=linux_workstation_password,
-                                port=linux_workstation_port
-                            )
-                            if path_ok:
-                                add(warn(sdk_msg + f' — will be installed on first deploy from '
-                                                   f'LINUX_WORKSTATION_SDK_PATH ({linux_workstation_sdk_path})'))
-                            else:
-                                add(fail(sdk_msg + f' — LINUX_WORKSTATION_SDK_PATH is set to '
-                                                   f'{linux_workstation_sdk_path} but that file was not found '
-                                                   f'on the workstation; check the path is correct.'))
-                                all_ok = False
-                        else:
-                            add(warn(sdk_msg + ' — will be auto-provisioned on first deploy (unzip + install)'))
+                    add(ok(dc_ssh_msg) if dc_ssh_ok else fail(dc_ssh_msg))
+                    if not dc_ssh_ok:
+                        all_ok = False
                     else:
-                        add(fail(sdk_msg))
-                        all_ok = False
+                        add(bold('  Workstation home directory:'))
+                        for line in dc_ls:
+                            add(indent(line))
+                        add('')
 
-                    disk_result = check_linux_workstation_disk(
-                        linux_workstation_host, linux_workstation_user, linux_workstation_key_path,
-                        build_dir=linux_workstation_build_dir,
-                        password=linux_workstation_password,
-                        port=linux_workstation_port
-                    )
-                    disk_ok, disk_msg = disk_result[0], disk_result[1]
-                    is_warn = len(disk_result) == 3 and disk_result[2] == 'warn'
-                    add(ok(disk_msg) if disk_ok else (warn(disk_msg) if is_warn else fail(disk_msg)))
-                    if not disk_ok and not is_warn:
-                        all_ok = False
+                        # Yocto SDK + sysroot qimsdk-app-builder resolvability.
+                        sdk_ok, sdk_msg, sdk_sev = check_qimsdk_sdk_env(
+                            linux_workstation_host, linux_workstation_user, linux_workstation_key_path,
+                            linux_workstation_build_dir, password=linux_workstation_password,
+                            port=linux_workstation_port, client=ws_client
+                        )
+                        if sdk_sev == 'ok':
+                            add(ok(sdk_msg))
+                        elif sdk_sev == 'warn':
+                            # Not installed yet → auto-provisioned on first deploy. Where it
+                            # comes from depends on LINUX_WORKSTATION_SDK_PATH / _SDK_URL.
+                            if linux_workstation_sdk_path:
+                                # User pointed at a specific installer — verify it exists there.
+                                path_ok, path_msg = check_linux_workstation_path_exists(
+                                    linux_workstation_host, linux_workstation_user, linux_workstation_key_path,
+                                    linux_workstation_sdk_path, password=linux_workstation_password,
+                                    port=linux_workstation_port, client=ws_client
+                                )
+                                if path_ok:
+                                    add(warn(sdk_msg + f' — will be installed on first deploy from '
+                                                       f'LINUX_WORKSTATION_SDK_PATH ({linux_workstation_sdk_path})'))
+                                else:
+                                    add(fail(sdk_msg + f' — LINUX_WORKSTATION_SDK_PATH is set to '
+                                                       f'{linux_workstation_sdk_path} but that file was not found '
+                                                       f'on the workstation; check the path is correct.'))
+                                    all_ok = False
+                            else:
+                                add(warn(sdk_msg + ' — will be auto-provisioned on first deploy (unzip + install)'))
+                        else:
+                            add(fail(sdk_msg))
+                            all_ok = False
+
+                        disk_result = check_linux_workstation_disk(
+                            linux_workstation_host, linux_workstation_user, linux_workstation_key_path,
+                            build_dir=linux_workstation_build_dir,
+                            password=linux_workstation_password,
+                            port=linux_workstation_port, client=ws_client
+                        )
+                        disk_ok, disk_msg = disk_result[0], disk_result[1]
+                        is_warn = len(disk_result) == 3 and disk_result[2] == 'warn'
+                        add(ok(disk_msg) if disk_ok else (warn(disk_msg) if is_warn else fail(disk_msg)))
+                        if not disk_ok and not is_warn:
+                            all_ok = False
+                  finally:
+                    ws_client.close()
 
     # ── Summary ───────────────────────────────────────────────────────────────
     add('')
@@ -1881,6 +2156,13 @@ def run(mode, device_ip, device_user, host_key,
     add('')
 
     print('\n'.join(lines))
+
+    # On a clean pass, record a short-lived marker so an opt-in fast-path run for
+    # the same mode+config can skip the full suite (batch/eval). No-op unless the
+    # fast path is enabled, so a normal run writes nothing.
+    if all_ok and _fast_preflight_enabled():
+        _preflight_cache_write(mode)
+
     return 0 if all_ok else 1
 
 
@@ -1927,7 +2209,15 @@ if __name__ == '__main__':
                         help='Optional: path to local artifact folder to verify before deploy')
     parser.add_argument('--output-dir',  default=os.environ.get('DEPLOY_OUTPUT_DIR', ''),
                         help='Local directory for pulled logs and output files (or DEPLOY_OUTPUT_DIR in configs/.env)')
+    parser.add_argument('--fast', action='store_true',
+                        help='Opt-in batch/eval fast path: skip the full preflight when one passed '
+                             'recently for this exact mode+configs/.env (TTL '
+                             f'{_PREFLIGHT_TTL}s). Equivalent to QIMSDK_DEPLOY_FAST_PREFLIGHT=1. '
+                             'Off by default — the full preflight always runs otherwise.')
     args = parser.parse_args()
+
+    if args.fast:
+        os.environ['QIMSDK_DEPLOY_FAST_PREFLIGHT'] = '1'
 
     # ── Mandatory field checks — fail immediately with exact fix instruction ───
     errors = []

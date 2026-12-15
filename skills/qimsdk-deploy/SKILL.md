@@ -1,11 +1,70 @@
 ---
 name: qimsdk-deploy
-description: "Deploy, build, run, and retrieve QIM SDK GStreamer C apps, gst-launch pipelines, QIM SDK C++ apps, and Python qimsdk apps on Qualcomm Linux devices; also cross-compiles and installs IMSDK qtimlpostprocess post-process modules. Six modes: Mode A (gst-launch — push and run directly, no build), Mode B (Ubuntu on-device build — QIMSDK source tree on device), Mode C (host build — gstreamer-app-builder C sample app, build on a Linux workstation (x86_64 or aarch64, arch auto-detected) using the host SDK, deploy to QLI device), Mode P (Python qimsdk app — push main.py and run, no build), Mode D (host build — cpp-app-builder C++ SDK app, standalone build against the Yocto SDK on a Linux workstation (x86_64 or aarch64, arch auto-detected), deploy to QLI device), Mode M (post-process module — cross-compile an imsdk-postproc-<module>/ artifact to aarch64 with the plain g++-aarch64-linux-gnu cross-compiler, no SDK, then install it on a QLI device over SSH and verify it registers in gst-inspect-1.0 qtimlpostprocess's module= enum; triggers: 'cross-compile the postprocess module', 'build the module for aarch64', 'install the module on the device', 'is my module registered', 'gst-inspect does not list my module'). Returns structured result for eval scoring."
+description: "Deploy, build, run, and retrieve QIM SDK GStreamer C apps, gst-launch pipelines, QIM SDK C++ apps, and Python qimsdk apps through family-specific backends for upstream QLI and downstream LE; also cross-compiles and installs upstream IMSDK qtimlpostprocess post-process modules. Reuses Modes A/B/C/P/D while keeping SSH/SDK and ADB/Yocto execution isolated. Mode M cross-compiles an imsdk-postproc module artifact to aarch64, installs it on a QLI device over SSH, and verifies it registers in gst-inspect-1.0 qtimlpostprocess's module enum; triggers include 'cross-compile the postprocess module', 'build the module for aarch64', 'install the module on the device', 'is my module registered', and 'gst-inspect does not list my module'. Returns structured results for eval scoring."
 ---
 
 # QIM SDK Deploy Skill
 
-## Operating Principle — Fail Fast, Don't Fix
+## Step 0 — Resolve The SP Family First
+
+Resolve whether the target is an **upstream (QLI)** platform or a
+**downstream (LE / Yocto)** software product before reading any config.
+
+1. If the caller declared a family, use it.
+2. Otherwise resolve from workspace evidence using `references/sp-profiles.md`.
+3. If it cannot be resolved, ask.
+
+## Shared Mode Contract
+
+Mode identifies the artifact and build intent; family selects its backend.
+Keep these meanings stable across both families:
+
+| Mode | Artifact intent |
+|---|---|
+| A | `pipeline.sh` containing a `gst-launch-1.0` pipeline; no build |
+| B | Ubuntu on-device build of a GStreamer C sample app |
+| C | Host/workspace build of a GStreamer C sample app |
+| P | Python `qimsdk` app; no build |
+| D | Host/workspace build of a QIM SDK C++ app |
+
+Do not rename a mode because its transport or build implementation differs.
+Do not reinterpret Mode B as a downstream Yocto build; Mode C already carries
+the host/workspace-build intent.
+
+## Select The Family Backend
+
+### Downstream backend
+
+For `family=downstream`, read all of the following and use them as the complete
+deploy route:
+
+- `references/workspace-contract.md`
+- `references/deploy-mode-contract.json`
+- `references/deploy-modes.md`
+
+The downstream backend and all of its bundled contracts are owned by this
+skill. It uses the
+caller's complete existing LE/Yocto workspace and ADB target; it does not
+redirect to another skill and does not adapt the SSH scripts below.
+
+Never read upstream `configs/.env`, request SSH credentials, call
+`references/preflight_check.py` or `references/deploy_mode_*.py`, download an
+SDK, run `apt source`, or clone a project for a downstream invocation. After
+selecting this backend, follow `deploy-modes.md` and do not continue into the
+upstream section below.
+
+A downstream-only caller may invoke `qimsdk-gstreamer-app-builder` with
+`family=downstream` for command construction. That call terminates in the
+downstream command interface and does not implicitly invoke this deploy skill.
+
+### Upstream backend
+
+For `family=upstream`, continue below. The remaining sections are the existing
+QLI/Ubuntu implementation and use SSH, paramiko, upstream SDKs, and
+`configs/.env`. They have no dependency on downstream-only callers or their
+ADB/Yocto workflows.
+
+## Upstream Operating Principle — Fail Fast, Don't Fix
 
 When anything goes wrong — a missing password, a failed SSH connection, a path that doesn't exist, a missing config field — **stop immediately and report the exact error to the user**. Do not attempt workarounds, retries, alternative paths, or recovery steps unless explicitly documented in this skill. The user is responsible for fixing environment and configuration issues. Once fixed, they re-invoke the skill.
 
@@ -13,15 +72,17 @@ This keeps the skill predictable and token-efficient. Silent fallbacks hide real
 
 ---
 
-## ABSOLUTE RULES — NO EXCEPTIONS
+## Upstream Backend Rules — No Exceptions
 
-These rules override any instinct to "be helpful by trying something else." They apply to every invocation, every mode, every step.
+These rules apply only after `family=upstream` has been selected. They override
+any instinct to "be helpful by trying something else" for every upstream mode
+and step.
 
 1. **NEVER improvise.** Run the reference scripts exactly as documented. Do not write ad-hoc commands to work around a failure.
 
 2. **STOP on any failure.** Report the exact error message. Do not try an alternative path. The correct response to failure is: show the error, name the script/step that failed, and stop. "Let me try X instead" is NEVER the correct response.
 
-3. **ALWAYS ask for mode and artifact path before doing anything.** Do not read `.env`, do not run preflight, do not check anything until you know: (a) Mode A / B / C / P / D / M, (b) the artifact path. Then read `configs/.env` for only the keys that mode needs.
+3. **Know the mode and artifact path before doing anything — and ASK ONCE, batching everything.** First read the user's message and take any mode or artifact path they already gave — never re-ask for something you already have. You must know (a) Mode A / B / C / P / D / M and (b) the artifact path before you read `.env`, run preflight, or check anything. If anything is still missing — mode, artifact, *or* any config keys — ask for ALL of it in a **single message**; never ask one question per turn (each turn is a slow model + user round-trip and is the single biggest time cost in this skill). If `configs/.env` is missing or incomplete for that mode, include the full fill-in block (see the config wizard) in that same message. For Mode C, also fold the "remote Linux workstation or WSL?" question into this first message. Never trickle questions. (The one documented exception: the Mode C **WSL SSH bring-up** — starting sshd, copying the key, verifying `sudo` — stays stepwise because each command gates the next.)
 
 4. **NEVER proceed to deploy without a passing preflight for the current mode and current `.env`.** Re-read `configs/.env` from disk immediately before every preflight and every deploy — never reuse values remembered from earlier in the conversation, and never pass device credentials as command-line flags (let the script read the file, so a mid-session edit always takes effect). If preflight has not been run: run it first. If deploying a different mode than preflight was last run for: re-run preflight for the current mode.
 
@@ -39,7 +100,7 @@ These rules override any instinct to "be helpful by trying something else." They
 
 ---
 
-## Deploy flow
+## Upstream Deploy Flow
 
 The skill always deploys. Preflight runs automatically before every deploy — the user never needs to ask for it explicitly. The two steps the skill runs internally are:
 
@@ -60,6 +121,16 @@ cross-toolchain plus the device-side module prerequisites.
 
 **Always run preflight before the first deploy and whenever the device or environment changes.**
 Credentials are read from `configs/.env` — see below.
+
+**Batch/eval fast path (opt-in, off by default).** When deploying many artifacts in one session
+against the *same* mode and `configs/.env`, pass `--fast` (or set
+`QIMSDK_DEPLOY_FAST_PREFLIGHT=1`). The first preflight runs in full and, on a clean pass, records a
+short-lived marker (default TTL 300s, `QIMSDK_DEPLOY_FAST_PREFLIGHT_TTL`); subsequent `--fast`
+preflights for the same mode+config inside the TTL are skipped instead of re-running the full
+handshake suite. This does not violate "never deploy without a passing preflight" — it only skips
+when a full preflight for the *current* mode and `.env` passed moments ago, and the deploy script
+still opens its own connection and fails fast if the device went away. Leave it OFF for interactive
+single deploys; the full preflight then runs every time as before.
 
 **What preflight checks per mode — and what to do if it fails:**
 
@@ -192,20 +263,38 @@ This file is gitignored and never committed. Create it once from the sample — 
 
 ### If `configs/.env` is missing or incomplete — run the config wizard
 
-When `configs/.env` does not exist, or when required keys for the selected mode are missing, run the **interactive config wizard** before doing anything else:
+When `configs/.env` does not exist, or when required keys for the selected mode are missing, run the **config wizard** before doing anything else. **Collect every value in ONE round-trip — never ask key-by-key.** Asking one question per turn is the single biggest time cost in this skill (each turn is a slow model + user round-trip); one fill-in block the user pastes back once replaces 5–10 of them.
 
-1. **Mode is already known from Step 0** — only ask for keys that mode needs (see table below)
-2. For each required key for that mode (in order), ask one at a time:
-   - State what the key is for
-   - Explain how to find its value
-   - Show an example
-   - Wait for the user's answer
-   - **End every prompt with a concrete question expecting a typed answer.** Never tell the user to "press Enter", "hit return", or "click" anything — this skill is driven through a chat interface where the user replies with text; there is no keypress or button to trigger.
-3. After collecting all values, write them to `configs/.env` with inline comments
+1. **Mode is already known from Step 0** — only ask for the keys that mode needs (see the per-mode tables below).
+2. **Ask for everything in ONE message, split into two clearly separated, line-by-line groups so the user isn't overwhelmed — required first, optional (with defaults) second.**
+   - **Required** = only what the mode genuinely needs with no default: `DEVICE_IP`, `DEVICE_USER`, and **authentication — exactly ONE of `DEVICE_KEY` *or* `DEVICE_PASSWORD`** (key preferred). For Mode C/D, add the required workstation connection keys (`LINUX_WORKSTATION_HOST`, `LINUX_WORKSTATION_USER`, `LINUX_WORKSTATION_BUILD_DIR`, and one of `LINUX_WORKSTATION_KEY`/`LINUX_WORKSTATION_PASSWORD`).
+   - **Optional (defaults shown)** = keys that already work without any input. List them under a separator, each **commented out** with its default value and a one-line note, and tell the user plainly: *"these already work as-is — only change a line if you want a non-default (delete its leading `#` and set the value)."* Covers `DEPLOY_OUTPUT_DIR` (default `outputs/deploy`), `HOST_KEY` (auto-detected by preflight on first run), Mode B `SOURCE_ROOT` (auto-discovered), and for Mode C/D `LINUX_WORKSTATION_PORT` (default `22`) plus the `*_SDK_PATH`/`*_IMSDK_PATH` paths (auto-downloaded/cloned). **Never ask for an optional key as a separate question.**
+
+   Example shape for Mode A:
+
+   > Copy the block below into your reply, type your value after each `=` in the REQUIRED section, and send it back to me here in chat. The OPTIONAL lines already work as-is — only touch one if you want a non-default (delete its leading `#` and set a value). The `#` hints are just for you — I'll strip them.
+   > ```
+   > # ---- REQUIRED — type your value after each = ----
+   > DEVICE_IP=            # device IP — run `ip addr` on the device, e.g. 192.168.1.100
+   > DEVICE_USER=          # ssh user — `ubuntu` (Ubuntu) or `root` (QLI)
+   >
+   > # Authentication — provide ONE of the next two (key preferred):
+   > DEVICE_KEY=           # path to your ssh private key, e.g. C:/Users/<you>/.ssh/id_ed25519_qimsdk
+   > DEVICE_PASSWORD=      # ssh password — only if you have no key
+   >
+   > # ---- OPTIONAL (defaults shown — change one only if needed: delete the # and set a value) ----
+   > # DEPLOY_OUTPUT_DIR=outputs/deploy   # where pulled logs/output are saved
+   > # HOST_KEY=                          # auto-detected; preflight prints the right value on first run
+   > ```
+   - **End with a concrete request for a typed answer.** Never tell the user to "press Enter", "hit return", or "click" anything — this is a chat interface where the user replies with text; there is no keypress or button to trigger.
+   - Handhold only on request: if the user leaves a value blank or asks about a specific key, explain that one key then. Do not pre-explain every key across multiple turns.
+3. Write the returned values to `configs/.env` as clean `KEY=value` lines. **Put any comments on their own line — never inline after a value:** the loader treats everything after the first `=` as the value, so `DEVICE_IP=192.168.1.100  # note` would store the note as part of the IP. Strip the `#` hints out of the pasted block before writing. **Only write keys the user actually gave a value for** — omit any optional key they left commented out or blank (the script applies its default); never write an empty `KEY=`.
 4. Tell the user: "Config saved to `configs/.env`. Running preflight for Mode <X> now."
 5. Proceed to preflight — do not skip it.
 
-**Mode C wizard — ask this first before collecting any LINUX_WORKSTATION_* keys:**
+**One exception stays stepwise:** the Mode C / WSL SSH bring-up below (starting `sshd`, copying the key, passwordless `sudo`) is real commands the user must run and verify, not just values — keep that interactive. Only the *value collection* is one-shot.
+
+**Mode C wizard — you need this answer before you know which `LINUX_WORKSTATION_*` keys to collect, so include it in your first message (the one that also covers mode/artifact per Rule 3), not as a separate later turn:**
 
 > "For Mode C, I need a Linux x86_64 machine to run the host build. Two options:
 > - **Remote Linux workstation** — a Linux machine on the network (e.g. `hu-gaurmeht-lv`)
@@ -261,7 +350,7 @@ When `configs/.env` does not exist, or when required keys for the selected mode 
    - `LINUX_WORKSTATION_BUILD_DIR=<chosen-path>`
 
 **If they answer remote Linux workstation:**
-- Proceed with the keys table as normal (ask `LINUX_WORKSTATION_HOST`, `LINUX_WORKSTATION_USER`, etc. one at a time).
+- Collect **all** the `LINUX_WORKSTATION_*` keys in ONE fill-in block (the same one-shot style as every other mode — **never one at a time**), using the Mode C keys table below.
 
 
 
@@ -269,7 +358,7 @@ When `configs/.env` does not exist, or when required keys for the selected mode 
 
 ### Keys required per mode
 
-**Mode A — gst-launch (always required):**
+**Mode A — gst-launch** (required: `DEVICE_IP`, `DEVICE_USER`, and one of `DEVICE_KEY`/`DEVICE_PASSWORD`; `HOST_KEY` and `DEPLOY_OUTPUT_DIR` are optional with defaults):
 | Key | What it is | How to find it | Example |
 |-----|-----------|---------------|---------|
 | `DEVICE_IP` | IP of the target device | `ip addr` on device, or router DHCP | `192.168.1.100` |
@@ -307,13 +396,12 @@ All Mode C keys above are required. Preflight exits immediately with `[FAIL]` if
 | `LINUX_WORKSTATION_SDK_PATH` | Absolute path **on the workstation** to an SDK installer — a `.zip` (unzipped automatically to find the installer inside) or a `.sh` (already extracted, run directly). Only consulted when the SDK is not yet installed; ignored otherwise. If not set, falls back to the existing zip-lookup + codelinaro.org download. | `/local/mnt/sdk/x86-qli-2.1.1-standardsdk.zip` or `/home/user/sdk-installer.sh` |
 | `LINUX_WORKSTATION_IMSDK_PATH` | Absolute path **on the workstation** to an already-cloned `qimsdk` repo. When set, this path is used directly and the git clone step is skipped entirely. If the path is set but `CMakeLists.txt` is not found there, deploy fails with a clear message — it never silently falls back to cloning a fresh copy. If not set, falls back to cloning from GitHub into `{LINUX_WORKSTATION_BUILD_DIR}/qimsdk`. | `/local/mnt/repos/qimsdk` |
 
-**Ask the user during the Mode C wizard, right after `LINUX_WORKSTATION_BUILD_DIR`:**
-1. "Do you have the SDK installer already on the workstation (as a `.zip` or `.sh`)?"
-   — if yes: "What is the path on the workstation?" → save as `LINUX_WORKSTATION_SDK_PATH`
-   — if no: nothing to do; SDK downloads automatically on first deploy
-2. "Do you have `qimsdk` already cloned on the workstation?"
-   — if yes: "What is the path on the workstation?" → save as `LINUX_WORKSTATION_IMSDK_PATH`
-   — if no: nothing to do; repo clones automatically on first deploy
+**These SDK / repo paths are OPTIONAL — put them as commented optional lines in the one-shot block above, never as separate questions.** Add:
+```
+# LINUX_WORKSTATION_SDK_PATH=    # path to an SDK installer (.zip/.sh) on the workstation — auto-downloads if unset
+# LINUX_WORKSTATION_IMSDK_PATH=  # path to an already-cloned qimsdk repo on the workstation — clones automatically if unset
+```
+The user uncomments and fills one only if they already have it; otherwise both are provisioned automatically on first deploy.
 
 **Mode D — adds (same LINUX_WORKSTATION_* keys as Mode C, no new required keys):**
 
@@ -337,15 +425,11 @@ with a different SDK (the Yocto standard SDK, not qimsdk). Optional additions:
 > `https://artifacts.codelinaro.org/artifactory/qli-ci/flashable-binaries/meta-qcom/qcom-distro/qcom-armv8a/arm-qli-2.1.1-standardsdk.zip`
 > (aarch64).
 
-**Ask the user during the Mode D wizard, right after `LINUX_WORKSTATION_BUILD_DIR`:**
-1. "Do you have the Yocto SDK installer already on the workstation (as a `.zip` or `.sh`)?"
-   — if yes: "What is the path on the workstation?" → save as `LINUX_WORKSTATION_SDK_PATH`
-   — if no: deploy will detect the workstation arch (`uname -m`) and download the matching
-     default Yocto SDK zip (`x86-qli-2.1.1-standardsdk.zip` for x86_64 or
-     `arm-qli-2.1.1-standardsdk.zip` for aarch64) from the Artifactory URL on first
-     deploy. If you need a different source, set `LINUX_WORKSTATION_SDK_URL` to a `file://` path
-     or `http(s)://` URL.
-   (Mode D has no repo-clone step, so there is no `IMSDK_PATH` question — unlike Mode C.)
+**The Yocto SDK path is OPTIONAL — put it as a commented optional line in the one-shot block, not a separate question.** Add:
+```
+# LINUX_WORKSTATION_SDK_PATH=   # path to a Yocto SDK installer (.zip/.sh) on the workstation
+```
+If unset, deploy detects the workstation arch (`uname -m`) and downloads the matching default Yocto SDK zip (`x86-qli-2.1.1-standardsdk.zip` for x86_64 or `arm-qli-2.1.1-standardsdk.zip` for aarch64) from the Artifactory URL on first deploy. Only set `LINUX_WORKSTATION_SDK_URL` (also optional/commented) to override the source with a `file://` or `http(s)://` URL. (Mode D has no repo-clone step, so there is no `IMSDK_PATH`.)
 
 **Mode P — same as Mode A (no extra keys needed):**
 
@@ -509,8 +593,8 @@ Read `configs/.env` from the repo root. Check only the keys required for the sel
 
 ### Step 1a — Mode C / Mode D only: ask about SDK and repo (REQUIRED, never skip)
 
-After collecting `LINUX_WORKSTATION_BUILD_DIR`, always ask these questions before running preflight.
-**Do not skip to preflight without completing this step.**
+These SDK/repo keys must be resolved before preflight. **Prefer to fold them into the one-shot config block from the wizard** (include `LINUX_WORKSTATION_SDK_PATH`, and for Mode C `LINUX_WORKSTATION_IMSDK_PATH`, as blank lines the user can leave empty) so they cost no extra turns. Only ask them as separate questions if `configs/.env` already existed and these weren't covered — and even then, ask them together in one message, not one per turn.
+**Do not skip to preflight without resolving this step.**
 
 **Mode D — gate before asking the SDK question:** first check whether the Mode D-lite local
 direct cross-compile is possible (see "Before the workstation flow — check for a local direct
@@ -917,7 +1001,8 @@ See **[`references/result-format.md`](references/result-format.md)** for the ful
 
 ## Mode B — Ubuntu On-Device Build
 
-Use when: target device runs Ubuntu and has the QIMSDK source tree (`gst-plugins-qti-oss-*`) already present on device.
+Use when: target device runs Ubuntu and has the QIMSDK source tree
+(`gst-plugins-qti-oss-*`) already present on device.
 
 Device path constants (all derived from `SOURCE_ROOT` in `configs/.env`):
 ```
@@ -1083,7 +1168,7 @@ ssh ... "ls <LINUX_WORKSTATION_BUILD_DIR>/qcom-sdk/environment-setup-*-qcom-linu
   - If compiler not found or errors → report to user: "SDK env script found but `aarch64-qcom-linux-gcc` is not working. The SDK installation may be incomplete. Please re-install the SDK at `<LINUX_WORKSTATION_BUILD_DIR>` and retry." **Stop.**
 - If no path is returned → report to user: "SDK env script not found under `<LINUX_WORKSTATION_BUILD_DIR>/qcom-sdk/`. Please check that the SDK installer has been run with `-d qcom-sdk` from inside `LINUX_WORKSTATION_BUILD_DIR` and retry." **Stop.**
 
-> **Note:** The skill does not install the host SDK automatically. SDK setup is a one-time operation requiring ~5GB disk space; it must be done by the user before the first Mode C build.
+> **Note:** The skill does not install the host SDK automatically. SDK setup is a one-time operation requiring ~5GB of disk space; it must be done by the user before the first Mode C build.
 
 **C2 — Verify qimsdk on linux workstation**
 
@@ -1427,6 +1512,13 @@ crashes inside `Process()`.
 `workspace_setup_m.py` and the Mode M preflight are **stdlib-only**, so they run on any
 `python3` including an SDK-shadowed interpreter with no site-packages. Only the install step
 needs `paramiko`, which `requirements.txt` already provides for every other mode.
+
+`preflight_check.py` and every `deploy_mode_*.py` self-heal `paramiko`/`pyyaml` on hosts with
+an externally-managed Python (PEP 668, e.g. Ubuntu 23.04+, Debian 12+): a plain system-wide
+`pip install` there fails with `externally-managed-environment`, so on that specific failure
+they create a dedicated venv at `~/.cache/qimsdk-deploy/.venv`, install into it, and
+re-`exec` themselves under its interpreter — no manual `python3 -m venv` step needed, and no
+`--break-system-packages`. The venv is shared and reused across every mode and artifact.
 
 ### Step A — Preflight (never skip)
 

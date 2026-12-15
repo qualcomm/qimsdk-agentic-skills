@@ -13,8 +13,9 @@ Load for any Python app generation request, after classification, before draftin
 ## This File Owns
 
 - How to resolve intent, build a search-only query, rank, and screen candidates
-- How to evaluate candidates 1 through 10 for a genuine fit, and choose between the two ranked pools
+- How to evaluate candidates 1 through 10 for a genuine fit, including their validated source-family metadata, and choose between the two ranked pools
 - When to leverage a real file as the starting point vs. build fresh from the rules
+- How to adapt a cross-family hit as topology-only evidence without inventing an unsupported target-family equivalent
 - Fallback behavior when retrieval is unavailable or no candidate genuinely fits
 
 ## This File Does Not Own
@@ -39,7 +40,7 @@ The cleaned query built in Step 2 is a **throwaway search key** used only to dri
 Confirm you know enough to search. Ask ONLY about what a non-expert user already has an opinion about:
 
 - **Task (what it does)** — REQUIRED. If the request is generic ("an AI app", "do something with my camera"), ASK what it should do (detect objects, classify, segment, estimate pose, recognize gestures, …). You cannot rank without this.
-- **Source device** — if a source is implied but ambiguous, ASK; **never conflate.** The clearest case: "camera" is ambiguous between a USB camera (`v4l2src`) and the built-in/ISP camera (`qtiqmmfsrc`) — ASK which. If no source is stated at all, defer to the source-ask trigger in `generation-rules.md`.
+- **Source device** — if a source is implied but ambiguous, ASK; **never conflate.** The clearest case: "camera" is ambiguous between a USB camera (`v4l2src`) and the built-in/ISP camera (`qticamsrc`/`qtiqmmfsrc`) — ASK which. If no source is stated at all, defer to the source-ask trigger in `generation-rules.md`.
 - **Output destination** — "show it" → display, "save it" → file (no need to ask). "stream it" is ambiguous → ASK rtsp vs webrtc.
 
 **Never ask the user to make an internal pipeline-construction decision** — no plugin names, pads, caps, queue placement, converter modes, batching, or metadata muxing. This skill is for users who do not know those internals; infer them from the rules later, do not interrogate.
@@ -71,7 +72,7 @@ python references/rank_examples.py --query "<cleaned search key>" --task <tag-or
 
 **Resolving the `path` field — every hit's `path` is relative to `references/pipeline-cache/`, not to the skill root.** Join it as `<skill-root>/references/pipeline-cache/<path>` before reading — e.g. a hit with `"path": "python-app/qimsdk_test_appsrc_and_appsink.py"` resolves to `<skill-root>/references/pipeline-cache/python-app/qimsdk_test_appsrc_and_appsink.py` (python-app hits are a single `.py` file — read it directly, no subdirectory join needed; gst-launch hits are a single `.sh` file). **If a hit appears in the ranker's JSON output, it is guaranteed to exist on disk at that joined path — the ranker only indexes real files, never phantom entries.** A failed read is a path-construction mistake, not evidence the file is missing or "index-only": before concluding a hit is unreadable, retry once with the exact `<skill-root>/references/pipeline-cache/<path>` join. Do not fall back to from-scratch generation on a single failed read of a hit that scored well — that abandons a real, working example over a self-inflicted path bug.
 
-Always `--pool both` (cross-pool grounding, below) and `--top-k 10`. The script always outputs JSON — a top-10 list per pool, and **each hit carries its `prompt` text** (the key you skim in Step 4 to decide which candidates are worth reading in full). `--task` boosts matching-tag entries and demotes mismatched ones over the full pool before the top-10 cut — so a correct tag can pull the right entry up from a low lexical rank into the returned set.
+Always `--pool both` (cross-pool grounding, below) and `--top-k 10`. The script always outputs JSON — a top-10 list per pool, and **each hit carries its `prompt` text and validated `family` (`upstream` or `downstream`)** (the keys you use in Step 4 to decide how a plausible candidate may be used). `family` is output metadata only: it does not filter, boost, demote, or otherwise change BM25 ranking. `--task` boosts matching-tag entries and demotes mismatched ones over the full pool before the top-10 cut — so a correct tag can pull the right entry up from a low lexical rank into the returned set.
 
 **Known limitation to watch for:** the boost is flat across every entry sharing a tag, so it cannot tell a strong fit from a weak one *within* the same task — two same-task candidates can rank in the wrong order relative to which one actually fits the request (a candidate with a lower structural cap on some dimension can out-rank a candidate that actually covers the request, purely on lexical density). This is exactly why Step 4 checks multiple candidates instead of trusting rank order alone.
 
@@ -86,6 +87,17 @@ Do not stop at #1, and do not judge fit from the `prompt` text alone once a cand
 5. **No forced pick:** if none of the 10 genuinely fit after reading them, this is a real "no leveragable example" outcome — proceed to Step 5's from-scratch path. Do not force a copy of a poor fit just to have something to start from.
 
 **The `gst-launch` pool is topology reference only — never the leverage target.** After screening `python-app`, skim the `gst-launch` list the same way (skim prompts, open plausible candidates) but only to cross-check or supply *element-graph shape* — a gst-launch hit's shell syntax is never copied into generated Python code. Its role is exactly the "OTHER pool" role in the gstreamer skill's own retrieval flow, permanently fixed to the non-primary side: if `python-app` has no genuine fit but a `gst-launch` entry shows the right element sequence for the request, use that element sequence as the topology to cast into `qimsdk` API scaffolding (see "Retrieval Supplies Topology Only" below) — but the artifact is still built as a real Python `Pipeline`/`Element` app, never as a translated shell command.
+
+### Family Compatibility Gate — apply after screening, before reuse
+
+The target software family was resolved before retrieval. Treat every candidate's `family` as the family in which that cache artifact was validated — **not** as evidence that its plugins, SDK APIs, build profile, deployment steps, or runtime assumptions work on the target.
+
+- **Same family:** a genuine fit may use this file's ordinary copy-and-adapt workflow. **Do not apply the extra cross-family reconstruction rule below.** Continue the normal reference checks for the requested artifact and any edits.
+- **Different family:** **apply this rule only when the candidate's `family` differs from the resolved target family.** Use the candidate only as a **topology seed**. You may preserve family-neutral GStreamer structure that remains a genuine fit, such as ordinary `tee`/`queue` branch layout, muxing flow, or EOS/control-flow shape, subject to the normal reference validation. Re-establish every detail that can vary by software family or target: hardware/plugin element names and properties, pads/caps and memory requirements, SDK APIs, native-app scaffolding, build profile, workspace/recipe integration, target packages, and deployment behavior. Never copy source-family scaffolding or guess an element/API replacement. This applies symmetrically to downstream hits for upstream requests and upstream hits for downstream requests.
+- **Missing or invalid family metadata:** do not treat the candidate as cross-family proof. Read its evidence and validate all required target-family details before reuse; do not silently assume it supports both families.
+- **No verified target-family path:** do not invent a substitution, silently switch families, or silently narrow the requested capability. State the exact capability that cannot be established, identify the missing/unsupported/evidence-gated requirement, and request the required target evidence or offer only a clearly supported scope.
+
+For downstream, target-family validation additionally requires the current caller-provided workspace, source/recipe, and target package/plugin evidence required by the builder's Step 0/workspace contract. A retrieved upstream artifact never supplies that evidence.
 
 ### Step 5 — Leverage the fitting candidate(s), or build fresh from the rules
 

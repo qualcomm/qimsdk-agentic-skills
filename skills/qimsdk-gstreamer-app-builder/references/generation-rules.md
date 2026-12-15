@@ -4,6 +4,12 @@
 
 Global generation guardrails for QIM SDK GStreamer pipelines and C apps.
 
+For a downstream native C task, load `downstream-c-apps.md` after the family
+and workspace gates. Choose the C build profile from local evidence before
+emitting headers, callbacks or CMake. A requested C app remains native C;
+do not silently fall back to Mode A commands or inject upstream sample-app
+utility dependencies into an ordinary LE GStreamer C project.
+
 ## Load When
 
 Load for any request that generates, edits, validates, or reviews pipeline or C app artifacts.
@@ -94,6 +100,7 @@ family, or stage wiring:
 - Missing AI stage count: single-stage, daisy-chain, multistream, or audio AI.
 - Missing inference runtime family when it cannot be inferred from the prompt or model artifact: TFLite, SNPE, QNN, or ONNX.
 - Missing AI task when a `qtimlpostprocess module` cannot be inferred confidently.
+- The pipeline builds AI inference around a FLOAT (unquantized) model through the standard `qtimlvconverter` (`engine=gles`) and the model's measured input `value_range` is not already established in the conversation — do not default to `sigma=255`/`mean=0`; say that `qimsdk-model-onboarding` should measure the real `value_range` first (see `plugin-catalog.md`'s `qtimlvconverter` note), or ask the user for it directly if onboarding isn't available.
 
 When asking the user to choose a postprocess module, load `plugin-catalog.md`
 and list the known module choices from its Supported Module Table and relevant

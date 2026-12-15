@@ -4,7 +4,7 @@
     {
       "name": "qimsdk-gstreamer-app-builder",
       "displayName": "QIM SDK GStreamer App Builder",
-      "description": "Build, debug, and package QIM SDK GStreamer native pipelines and C applications for AI and multimedia workflows.",
+      "description": "Build, debug, and package QIM SDK GStreamer pipelines and C applications with self-contained upstream QLI guidance.",
       "category": "devtools",
       "useCases": [
         "Build a QIM SDK GStreamer C application with AI inference and postprocessing",
@@ -13,7 +13,7 @@
         "Build a qimsdk gst-launch-1.0 MP4-to-MP4 YOLOX object-detection pipeline",
         "Create a 2x2 MP4-to-display AI wall with classification, face detection, segmentation, and object detection",
         "Build an IMSDK MP4-to-display pipeline with YOLOX detection followed by MobileNet classification",
-        "Build QIM SDK C camera-to-Wayland gesture pipeline with palm detection, landmarks, embedding, classification",
+        "Build QIM SDK C camera-to-Wayland gesture pipeline with palm, landmarks, embedding, classification",
         "Build a QIM SDK GStreamer C MP4-to-display audio pipeline using FLAC and YAMNet classification",
         "Build a native IMSDK C MP4-to-display application with person-triggered MP4 recording",
         "Build an RTSP-to-RTSP YOLOv8 pipeline streaming annotated video and detection metadata",
@@ -44,7 +44,7 @@
       ],
       "versions": [
         {
-          "version": "1.1.0",
+          "version": "1.2.0",
           "path": "skills/qimsdk-gstreamer-app-builder",
           "docPath": "skills/qimsdk-gstreamer-app-builder/SKILL.md",
           "files": [
@@ -79,7 +79,7 @@
     {
       "name": "qimsdk-cpp-app-builder",
       "displayName": "QIM SDK C++ App Builder",
-      "description": "Build QIM SDK C++ applications and AI or multimedia pipelines using documented SDK APIs.",
+      "description": "Build QIM SDK C++ AI and multimedia applications using documented APIs and self-contained platform guidance.",
       "category": "devtools",
       "useCases": [
         "Build a QIM SDK C++ AI pipeline with inference and postprocessing",
@@ -118,7 +118,7 @@
       ],
       "versions": [
         {
-          "version": "1.1.0",
+          "version": "1.2.0",
           "path": "skills/qimsdk-cpp-app-builder",
           "docPath": "skills/qimsdk-cpp-app-builder/SKILL.md",
           "files": [
@@ -153,7 +153,7 @@
     {
       "name": "qimsdk-python-app-builder",
       "displayName": "QIM SDK Python App Builder",
-      "description": "Build QIM SDK Python applications and AI or multimedia pipelines using the qimsdk package.",
+      "description": "Build QIM SDK Python AI and multimedia applications with self-contained platform guidance.",
       "category": "devtools",
       "useCases": [
         "Build a QIM SDK Python AI pipeline with inference and postprocessing",
@@ -192,11 +192,145 @@
       ],
       "versions": [
         {
-          "version": "1.1.0",
+          "version": "1.2.0",
           "path": "skills/qimsdk-python-app-builder",
           "docPath": "skills/qimsdk-python-app-builder/SKILL.md",
           "files": [
             "skills/qimsdk-python-app-builder/**"
+          ],
+          "compatibility": {
+            "devkits": [
+              "qcs6490-rb3gen2-vision-kit",
+              "qcs6490-rb3gen2-core-kit",
+              "qcs6490-rb3gen2-vision-lite-kit",
+              "qcs9075-iq-9075-evk",
+              "qcs8275-iq-8275-evk-pro"
+            ],
+            "hostOs": ["linux", "windows"],
+            "targetOs": [
+              {
+                "os": "qualcomm_linux",
+                "variant": "qualcomm-linux-proprietary",
+                "minVersion": "qli-2.0"
+              }
+            ],
+            "sdks": [
+              {
+                "id": "QIMPSDK ARMv8a",
+                "minVersion": "qli-2.0"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "qimsdk-debug",
+      "displayName": "QIM SDK Debug",
+      "description": "Triage and analyze QIM SDK GStreamer application and plugin issues from command output, GStreamer logs, and device logs with self-contained upstream QLI diagnostic guidance.",
+      "category": "devtools",
+      "useCases": [
+        "Debug a QIM SDK GStreamer application or plugin failure from logs and command output",
+        "Triage a failing gst-launch pipeline using GST_DEBUG output and device logs",
+        "Analyze GStreamer errors and correlate them with adb logcat and dmesg evidence",
+        "Route a QIM SDK plugin failure to the relevant element, subsystem, and evidence source",
+        "Identify the earliest failing log line and separate it from cascading errors"
+      ],
+      "owner": "qimsdk",
+      "tags": [
+        "qimsdk",
+        "gstreamer",
+        "debugging",
+        "triage",
+        "troubleshooting"
+      ],
+      "agents": [
+        "claude",
+        "codex"
+      ],
+      "license": "BSD-3-Clause-Clear",
+      "homepage": "https://imsdkdocs.qualcomm.com/app-builder-coding-agent",
+      "triggers": [
+        {
+          "action": "suggest-install",
+          "tool": "install_sdk"
+        }
+      ],
+      "versions": [
+        {
+          "version": "1.2.0",
+          "path": "skills/qimsdk-debug",
+          "docPath": "skills/qimsdk-debug/SKILL.md",
+          "files": [
+            "skills/qimsdk-debug/**"
+          ],
+          "compatibility": {
+            "devkits": [
+              "qcs6490-rb3gen2-vision-kit",
+              "qcs6490-rb3gen2-core-kit",
+              "qcs6490-rb3gen2-vision-lite-kit",
+              "qcs9075-iq-9075-evk",
+              "qcs8275-iq-8275-evk-pro"
+            ],
+            "hostOs": ["linux", "windows"],
+            "targetOs": [
+              {
+                "os": "qualcomm_linux",
+                "variant": "qualcomm-linux-proprietary",
+                "minVersion": "qli-2.0"
+              }
+            ],
+            "sdks": [
+              {
+                "id": "QIMPSDK ARMv8a",
+                "minVersion": "qli-2.0"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "qimsdk-model-onboarding",
+      "displayName": "QIM SDK Model Onboarding",
+      "description": "Onboard an already-acquired AI model to QIM SDK by measuring its real input and output tensor signature and generating custom qtimlvconverter preprocessing and qtimlpostprocess postprocessing artifacts. Does not acquire, convert, or quantize models, or build full application pipelines.",
+      "category": "devtools",
+      "useCases": [
+        "Onboard an AI model to QIM SDK with both preprocessing and postprocessing",
+        "Measure a model's real input and output tensor signature before wiring it into a pipeline",
+        "Build a native qtimlpostprocess C++ module (Mode M) for an onboarded model",
+        "Generate a custom C++ or Python postprocess callback for a model (Mode C/P)",
+        "Add custom input preprocessing for a model with qtimlvconverter",
+        "Add a qtimlpostprocess implementation that decodes a model's output tensors",
+        "Add postprocess for a YOLOv9 model on an RB3 device"
+      ],
+      "owner": "qimsdk",
+      "tags": [
+        "qimsdk",
+        "ai",
+        "model-onboarding",
+        "preprocess",
+        "postprocess"
+      ],
+      "agents": [
+        "claude",
+        "codex"
+      ],
+      "license": "BSD-3-Clause-Clear",
+      "homepage": "https://imsdkdocs.qualcomm.com/app-builder-coding-agent",
+      "triggers": [
+        {
+          "action": "suggest-install",
+          "tool": "install_sdk"
+        }
+      ],
+      "versions": [
+        {
+          "version": "1.2.0",
+          "path": "skills/qimsdk-model-onboarding",
+          "docPath": "skills/qimsdk-model-onboarding/SKILL.md",
+          "files": [
+            "skills/qimsdk-model-onboarding/**"
           ],
           "compatibility": {
             "devkits": [

@@ -211,6 +211,15 @@ def setup_and_build_c(ssh_dc, artifact_path, binary_name, build_dir,
         print(f'  [setup_c] State after cmake: {state}', flush=True)
 
     # ── States 3 and 4: cmake configured — push source and build ─────────────
+    # State 3 = app dir not yet registered in the build tree (first build of this
+    #           app): it must be wiped+reconfigured so cmake's gst-sample-apps glob
+    #           picks it up.
+    # State 4 = binary already built once (a re-deploy of the same app): do a true
+    #           INCREMENTAL rebuild — do NOT wipe the target's objects and do NOT
+    #           re-run the whole-tree `cmake -B build` configure. `cmake --build`
+    #           alone recompiles only what changed and still auto-reconfigures if
+    #           CMakeLists.txt is newer than the cache, so correctness is preserved.
+    incremental = False
     if state in (3, 4):
         if not env_script:
             env_script = _find_sdk_env_script(ssh_dc, f'{bd}/{_SDK_SUBDIR}')
@@ -224,20 +233,32 @@ def setup_and_build_c(ssh_dc, artifact_path, binary_name, build_dir,
         if not ok:
             return _fail(reason)
 
-        # Clean prior build artifacts for this target (stale .o files from old source)
-        build_target_dir = f'{imsdk_dir}/{_GST_SUBDIR}/build/gst-sample-apps/{binary_name}'
-        _run(f"rm -rf '{build_target_dir}'", timeout=15)
+        if state == 4:
+            incremental = True
+        else:
+            # New app — clear any stale target build dir so the fresh configure is clean.
+            build_target_dir = f'{imsdk_dir}/{_GST_SUBDIR}/build/gst-sample-apps/{binary_name}'
+            _run(f"rm -rf '{build_target_dir}'", timeout=15)
 
     # ── Build ─────────────────────────────────────────────────────────────────
     if not env_script:
         env_script = _find_sdk_env_script(ssh_dc, f'{bd}/{_SDK_SUBDIR}')
-    print(f'  [setup_c] Host-building {binary_name} (cmake --build) ...', flush=True)
-    build_cmd = (
-        f"bash -c '. {env_script} && "
-        f"cd {imsdk_dir}/{_GST_SUBDIR} && "
-        f"cmake -B build -S . {_CMAKE_FLAGS} && "
-        f"cmake --build build --target {binary_name} -- -j$(nproc) 2>&1'"
-    )
+    print(f'  [setup_c] Host-building {binary_name} (cmake --build{" — incremental" if incremental else ""}) ...', flush=True)
+    if incremental:
+        # No whole-tree reconfigure; cmake --build re-runs cmake itself only if the
+        # CMakeLists/cache demands it.
+        build_cmd = (
+            f"bash -c '. {env_script} && "
+            f"cd {imsdk_dir}/{_GST_SUBDIR} && "
+            f"cmake --build build --target {binary_name} -- -j$(nproc) 2>&1'"
+        )
+    else:
+        build_cmd = (
+            f"bash -c '. {env_script} && "
+            f"cd {imsdk_dir}/{_GST_SUBDIR} && "
+            f"cmake -B build -S . {_CMAKE_FLAGS} && "
+            f"cmake --build build --target {binary_name} -- -j$(nproc) 2>&1'"
+        )
     out = _run(build_cmd, timeout=600)
     build_log_parts.append(f'[host-build]\n{out}')
 

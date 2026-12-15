@@ -10,6 +10,7 @@
 # Advisory checks are warnings and do not fail the script.
 
 PIPELINE="$1"
+SP_FAMILY="${QIMSDK_SP_FAMILY:-upstream}"
 PASS=0
 FAIL=0
 WARN=0
@@ -136,7 +137,13 @@ check "Shebang is #!/usr/bin/env bash" $RESULT
 # ── Plugin name checks ────────────────────────────────────────────────────
 
 # 2. No invented plugin names
-INVENTED="qtivdec|qtimlinference|qtioverlay|qtivenc|qtmux|qtijpegdec|qtimlpostprocessing"
+# QIMSDK_SP_FAMILY=downstream drops qtioverlay from the blocklist: it is a real
+# element in the LE gst-plugins-qti-oss tree (gst-plugin-overlay/gstoverlay.cc).
+if [ "$SP_FAMILY" = "downstream" ]; then
+  INVENTED="qtivdec|qtimlinference|qtivenc|qtmux|qtijpegdec|qtimlpostprocessing"
+else
+  INVENTED="qtivdec|qtimlinference|qtioverlay|qtivenc|qtmux|qtijpegdec|qtimlpostprocessing"
+fi
 contains "$INVENTED" && RESULT=1 || RESULT=0
 check "No invented plugin names" $RESULT
 
@@ -174,17 +181,31 @@ if contains 'filesink'; then
     fi
   fi
 
-  # 5. v4l2h264enc must have IO mode properties
-  contains 'v4l2h264enc.*capture-io-mode|v4l2h264enc.*output-io-mode' && RESULT=0 || RESULT=1
-  check "v4l2h264enc has capture-io-mode and output-io-mode properties" $RESULT
+  # 5. Apply V4L2 IO-mode rules only when the selected branch uses V4L2.
+  # Codec2 and non-encode filesink branches do not have these properties.
+  if contains 'v4l2h264enc'; then
+    if contains 'v4l2h264enc.*capture-io-mode' && contains 'v4l2h264enc.*output-io-mode'; then
+      RESULT=0
+    else
+      RESULT=1
+    fi
+    check "v4l2h264enc has capture-io-mode and output-io-mode properties" $RESULT
+  else
+    echo "[SKIP] V4L2 IO-mode check not applicable"
+  fi
 fi
 
 # ── Display-sink specific ─────────────────────────────────────────────────
 
 if contains 'waylandsink'; then
-  # 6. waylandsink should have fullscreen=true by default
-  contains 'waylandsink.*fullscreen=true' && RESULT=0 || RESULT=1
-  check "waylandsink has fullscreen=true" $RESULT
+  # Upstream artifacts default to fullscreen. Downstream display geometry is
+  # caller/ATT-owned and must not be rewritten by an upstream verifier default.
+  if [ "$SP_FAMILY" = "downstream" ]; then
+    echo "[SKIP] downstream caller owns waylandsink fullscreen/geometry"
+  else
+    contains 'waylandsink.*fullscreen=true' && RESULT=0 || RESULT=1
+    check "waylandsink has fullscreen=true" $RESULT
+  fi
 fi
 
 # ── delegate options completeness ─────────────────────────────────────────

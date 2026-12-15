@@ -37,6 +37,7 @@ that returns (stdout, stderr, exit_code). The _ssh_blocking helper wraps a
 paramiko client for callers that pass a raw paramiko.SSHClient.
 """
 
+import shlex
 import posixpath
 
 
@@ -70,6 +71,25 @@ def _exists(ssh, path, is_file=False, timeout=10):
     return 'YES' in out  # substring check — robust against stderr noise in combined streams
 
 
+def _probe(ssh, script, timeout=10):
+    """Run a `bash -c` probe script that emits KEY=VALUE lines and return them as a dict.
+
+    Used by the detect_mode_*_state helpers to gather every filesystem probe for a
+    workspace in a SINGLE SSH round-trip (was one `test`/`ls` round-trip per path,
+    re-run up to 4x per deploy). Shell variables let a glob result feed later tests
+    within the same round-trip. Only KEY=VALUE lines are parsed, so any shell noise
+    in the combined stream is ignored.
+    """
+    out = _run(ssh, 'bash -c ' + shlex.quote(script), timeout=timeout)
+    kv = {}
+    for line in out.splitlines():
+        line = line.strip()
+        if '=' in line:
+            k, _, v = line.partition('=')
+            kv[k.strip()] = v.strip()
+    return kv
+
+
 # ── Mode B ────────────────────────────────────────────────────────────────────
 
 _SOURCE_ROOT_PATTERN = '/home/ubuntu/Downloads/qimsdk_samples/gst-plugins-qti-oss-*'
@@ -93,19 +113,31 @@ def detect_mode_b_state(ssh, source_root_hint=None, binary_name=None):
           'detail':      str,
         }
     """
+    # Resolve SOURCE_ROOT (hint or newest-version glob) and probe every state marker
+    # in ONE round-trip. $SRC carries the glob result into the dependent tests.
     if source_root_hint:
-        src = source_root_hint.rstrip('/')
+        src_expr = f'SRC={shlex.quote(source_root_hint.rstrip("/"))}'
     else:
-        # Select newest version when multiple match (sort -V = version sort)
-        glob_out = _run(ssh, f'ls -d {_SOURCE_ROOT_PATTERN} 2>/dev/null | sort -V | tail -1')
-        src = glob_out.strip() if glob_out else None
+        src_expr = f'SRC=$(ls -d {_SOURCE_ROOT_PATTERN} 2>/dev/null | sort -V | tail -1)'
+    bn = _SAMPLE_APPS_SUBDIR
+    script = (
+        f'{src_expr}; echo "SRC=$SRC"; '
+        f'if [ -n "$SRC" ] && [ -d "$SRC" ]; then echo SRCOK=YES; else echo SRCOK=NO; fi; '
+        f'test -f "$SRC/{_BUILD_SUBDIR}/Makefile" && echo BUILDMK=YES || echo BUILDMK=NO'
+    )
+    if binary_name:
+        script += (
+            f'; test -f "$SRC/{_BUILD_SUBDIR}/{bn}/{binary_name}/Makefile" && echo APPMK=YES || echo APPMK=NO'
+            f'; test -f "$SRC/{_BUILD_SUBDIR}/{bn}/{binary_name}/{binary_name}" && echo BIN=YES || echo BIN=NO'
+        )
+    kv = _probe(ssh, script)
+    src = kv.get('SRC', '').strip() or None
 
-    if not src or not _exists(ssh, src):
+    if not src or kv.get('SRCOK') != 'YES':
         return {'state': 0, 'source_root': None,
                 'detail': 'SOURCE_ROOT not found — workspace not set up'}
 
-    build_makefile = f'{src}/{_BUILD_SUBDIR}/Makefile'
-    if not _exists(ssh, build_makefile, is_file=True):
+    if kv.get('BUILDMK') != 'YES':
         return {'state': 1, 'source_root': src,
                 'detail': f'{src} exists, but build/Makefile not found — cmake not run'}
 
@@ -113,13 +145,12 @@ def detect_mode_b_state(ssh, source_root_hint=None, binary_name=None):
         return {'state': 2, 'source_root': src,
                 'detail': f'cmake configured at {src}/build — no binary_name provided for further check'}
 
-    app_makefile = f'{src}/{_BUILD_SUBDIR}/{_SAMPLE_APPS_SUBDIR}/{binary_name}/Makefile'
-    if not _exists(ssh, app_makefile, is_file=True):
+    if kv.get('APPMK') != 'YES':
         return {'state': 2, 'source_root': src,
                 'detail': f'cmake configured, but {binary_name} not registered (no build/gst-sample-apps/{binary_name}/Makefile)'}
 
     binary_path = f'{src}/{_BUILD_SUBDIR}/{_SAMPLE_APPS_SUBDIR}/{binary_name}/{binary_name}'
-    if not _exists(ssh, binary_path, is_file=True):
+    if kv.get('BIN') != 'YES':
         return {'state': 3, 'source_root': src,
                 'detail': f'{binary_name} registered in cmake but binary not yet compiled'}
 
@@ -160,21 +191,32 @@ def detect_mode_c_state(ssh_dc, build_dir, binary_name=None, imsdk_path=None):
     """
     bd = build_dir.rstrip('/')
     sdk_install_dir = f'{bd}/{_SDK_ENV_RELPATH}'
-    env_script = _find_sdk_env_script(ssh_dc, sdk_install_dir)
     # imsdk_dir: caller-supplied path wins over the default derived location.
     imsdk_dir = imsdk_path.rstrip('/') if imsdk_path else f'{bd}/{_IMSDK_REPO_SUBDIR}'
+    binary_path = posixpath.join(imsdk_dir, _GST_SUBDIR, _IMSDK_BUILD_SUBDIR, 'gst-sample-apps',
+                                 binary_name, binary_name) if binary_name else ''
+
+    # One round-trip: SDK env-script glob + repo/build/binary markers.
+    script = (
+        f'ENV=$(ls {sdk_install_dir}/environment-setup-*-qcom-linux 2>/dev/null | head -1); echo "ENV=$ENV"; '
+        f'test -f {shlex.quote(imsdk_dir + "/CMakeLists.txt")} && echo CM=YES || echo CM=NO; '
+        f'test -f {shlex.quote(imsdk_dir + "/" + _GST_SUBDIR + "/" + _IMSDK_BUILD_SUBDIR + "/Makefile")} && echo BMK=YES || echo BMK=NO'
+    )
+    if binary_name:
+        script += f'; test -f {shlex.quote(binary_path)} && echo BIN=YES || echo BIN=NO'
+    kv = _probe(ssh_dc, script)
+    env_script = kv.get('ENV', '').strip()
+    env_script = env_script if env_script.startswith('/') else None
 
     if not env_script:
         return {'state': 0, 'env_script': None, 'imsdk_dir': None,
                 'detail': f'Yocto SDK env script not found under {sdk_install_dir}'}
 
-    imsdk_cmake = f'{imsdk_dir}/CMakeLists.txt'
-    if not _exists(ssh_dc, imsdk_cmake, is_file=True):
+    if kv.get('CM') != 'YES':
         return {'state': 1, 'env_script': env_script, 'imsdk_dir': None,
                 'detail': f'SDK installed but qimsdk repo not found at {imsdk_dir}'}
 
-    build_makefile = f'{imsdk_dir}/{_GST_SUBDIR}/{_IMSDK_BUILD_SUBDIR}/Makefile'
-    if not _exists(ssh_dc, build_makefile, is_file=True):
+    if kv.get('BMK') != 'YES':
         return {'state': 2, 'env_script': env_script, 'imsdk_dir': imsdk_dir,
                 'detail': f'Repo cloned but build/Makefile not found — cmake not run'}
 
@@ -182,8 +224,7 @@ def detect_mode_c_state(ssh_dc, build_dir, binary_name=None, imsdk_path=None):
         return {'state': 3, 'env_script': env_script, 'imsdk_dir': imsdk_dir,
                 'detail': f'cmake configured at {imsdk_dir}/{_GST_SUBDIR}/build — no binary_name provided for further check'}
 
-    binary_path = posixpath.join(imsdk_dir, _GST_SUBDIR, _IMSDK_BUILD_SUBDIR, 'gst-sample-apps', binary_name, binary_name)
-    if not _exists(ssh_dc, binary_path, is_file=True):
+    if kv.get('BIN') != 'YES':
         return {'state': 3, 'env_script': env_script, 'imsdk_dir': imsdk_dir,
                 'detail': f'cmake configured but {binary_name} not yet compiled'}
 
@@ -245,8 +286,21 @@ def detect_mode_d_state(ssh_dc, build_dir, target_name=None):
     """
     bd = build_dir.rstrip('/')
     sdk_dir = f'{bd}/{_SDK_INSTALL_SUBDIR}'
+    app_dir = f'{bd}/{_CPP_APPS_SUBDIR}/{target_name}' if target_name else None
 
-    env_script = _find_sdk_env_script(ssh_dc, sdk_dir)
+    # One round-trip: SDK env-script glob + (if target) app source / configure / binary markers.
+    script = f'ENV=$(ls {sdk_dir}/environment-setup-*-qcom-linux 2>/dev/null | head -1); echo "ENV=$ENV"'
+    if target_name:
+        script += (
+            f'; test -f {shlex.quote(app_dir + "/CMakeLists.txt")} && echo CM=YES || echo CM=NO'
+            f'; test -f {shlex.quote(app_dir + "/build/CMakeCache.txt")} && echo CACHE=YES || echo CACHE=NO'
+            f'; test -f {shlex.quote(app_dir + "/build/Makefile")} && echo MK=YES || echo MK=NO'
+            f'; test -f {shlex.quote(app_dir + "/build/" + target_name)} && echo BIN=YES || echo BIN=NO'
+        )
+    kv = _probe(ssh_dc, script)
+    env_script = kv.get('ENV', '').strip()
+    env_script = env_script if env_script.startswith('/') else None
+
     if not env_script:
         return {'state': 0, 'env_script': None, 'sdk_dir': None, 'app_dir': None,
                 'detail': f'Yocto SDK env script not found under {sdk_dir} — SDK not installed'}
@@ -255,25 +309,20 @@ def detect_mode_d_state(ssh_dc, build_dir, target_name=None):
         return {'state': 1, 'env_script': env_script, 'sdk_dir': sdk_dir, 'app_dir': None,
                 'detail': f'SDK installed at {sdk_dir} — no target_name provided for further check'}
 
-    app_dir = f'{bd}/{_CPP_APPS_SUBDIR}/{target_name}'
-    app_cmake = f'{app_dir}/CMakeLists.txt'
-    if not _exists(ssh_dc, app_cmake, is_file=True):
+    if kv.get('CM') != 'YES':
         return {'state': 1, 'env_script': env_script, 'sdk_dir': sdk_dir, 'app_dir': app_dir,
                 'detail': f'SDK installed but app source not pushed to {app_dir}'}
 
-    build_cache = f'{app_dir}/build/CMakeCache.txt'
-    build_makefile = f'{app_dir}/build/Makefile'
     # Require BOTH CMakeCache.txt and Makefile — a configure that errored out
     # partway (e.g. a failed find_library()) can leave CMakeCache.txt behind
-    # with no Makefile ever generated. Checking CMakeCache.txt alone treats
-    # that broken half-state as "configured" and skips straight to a doomed
-    # cmake --build with no Makefile to build from.
-    if not (_exists(ssh_dc, build_cache, is_file=True) and _exists(ssh_dc, build_makefile, is_file=True)):
+    # with no Makefile ever generated. Treating that broken half-state as
+    # "configured" would skip to a doomed cmake --build with no Makefile.
+    if not (kv.get('CACHE') == 'YES' and kv.get('MK') == 'YES'):
         return {'state': 2, 'env_script': env_script, 'sdk_dir': sdk_dir, 'app_dir': app_dir,
                 'detail': f'App source pushed but build/ not configured (no CMakeCache.txt/Makefile)'}
 
     binary_path = f'{app_dir}/build/{target_name}'
-    if not _exists(ssh_dc, binary_path, is_file=True):
+    if kv.get('BIN') != 'YES':
         return {'state': 3, 'env_script': env_script, 'sdk_dir': sdk_dir, 'app_dir': app_dir,
                 'detail': f'cmake configured but {target_name} not yet compiled'}
 

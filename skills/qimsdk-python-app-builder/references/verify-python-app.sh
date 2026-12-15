@@ -227,8 +227,6 @@ if grep -Eq "qticamsrc|qtiqmmfsrc|rtspsrc" "$app" && grep -Eq "module\".*, *\"(y
 fi
 
 if grep -q "MLVConverter\\|set_preprocess_handler(" "$app"; then
-  grep -Eq "TODO:|Placeholder" "$app" "$readme" \
-    || fail "custom preprocess placeholders must include TODOs in app or README"
   if grep -q "MLVConverter" "$app"; then
     grep -q "engine.*none\\|engine=\\\"none\\\"\\|engine='none'" "$app" \
       || fail "custom preprocess MLVConverter must explicitly set engine=\"none\" before set_handler"

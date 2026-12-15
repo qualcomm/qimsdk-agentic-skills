@@ -47,7 +47,7 @@ Load when a task depends on source type, sink type, decode/encode chain, display
   - `filesrc ! qtdemux ! h264parse ! v4l2h264dec ...`
   - `filesrc ! qtdemux ! h265parse ! v4l2h265dec ...`
 - Built-in camera pattern:
-  - `qtiqmmfsrc ...`
+  - `qticamsrc ...`
 - RTSP pattern:
   - `rtspsrc ... ! rtph264depay ! h264parse ! v4l2h264dec ...`
   - `rtspsrc ... ! rtph265depay ! h265parse ! v4l2h265dec ...`
@@ -78,18 +78,18 @@ Use a queue after `qtdemux` only when decoupling dynamic-pad behavior is explici
 
 ### Built-In Camera
 
-- Use `qtiqmmfsrc`
+- Use `qticamsrc` by default; use `qtiqmmfsrc` instead when the user explicitly requests it or when `qticamsrc` is confirmed absent on the target
 - If the user does not provide camera resolution or framerate, default to `1920x1080 @ 30fps` with NV12 caps and list that assumption in the generated README. Preserve user-provided camera resolution and framerate exactly when present.
 - Typical example form:
 
 ```text
-qtiqmmfsrc camera=0 name=camsrc ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1
+qticamsrc camera=0 name=camsrc ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1
 ```
 
 Alternative camera caps used in AI sample apps:
 
 ```text
-qtiqmmfsrc camera=0 name=camsrc ! video/x-raw,format=NV12_Q08C,width=1280,height=720,framerate=30/1
+qticamsrc camera=0 name=camsrc ! video/x-raw,format=NV12_Q08C,width=1280,height=720,framerate=30/1
 ```
 
 ### Buffer-Writability Warning (`qtivoverlay` / `qtivcomposer`)
@@ -193,7 +193,7 @@ On some Qualcomm Linux devices, `v4l2h264dec` refuses caps from `rtspsrc` at run
 **Workaround:** If you need both a raw RTSP stream and an AI-processed RTSP stream from the same camera, do NOT chain them via RTSP loopback (camera → RTSP → decode → AI → RTSP). Instead, use a single pipeline with a `tee` and two independent encode+RTSP output branches:
 
 ```text
-qtiqmmfsrc → NV12 caps → queue → tee name=t_src
+qticamsrc → NV12 caps → queue → tee name=t_src
   t_src branch 1 → queue → v4l2h264enc → h264parse → qtirtspbin port=8900 mpoint=/live    (raw)
   t_src branch 2 → queue → tee name=t → AI pipeline → v4l2h264enc → h264parse → qtirtspbin port=8901 mpoint=/detect  (AI overlay)
 ```
@@ -224,7 +224,7 @@ This avoids the decode step entirely and works reliably since both branches stay
 ## Source/Sink Selection Guidance
 
 - Use `filesrc` for reproducible test media
-- Use `qtiqmmfsrc` for Qualcomm camera use cases
+- Use `qticamsrc` for Qualcomm camera use cases; use `qtiqmmfsrc` instead when the user explicitly requests it or when `qticamsrc` is confirmed absent on the target
 - Use `rtspsrc` when the stream originates on the network
 - Use `waylandsink` for live preview
 - Use `filesink` for archival output
@@ -266,16 +266,16 @@ filesrc location=<INPUT_FILE> ! qtdemux ! h265parse ! v4l2h265dec capture-io-mod
 ## Built-In Camera Input
 
 ```text
-qtiqmmfsrc camera=0 name=camsrc ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1
+qticamsrc camera=0 name=camsrc ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1
 ```
 
-Use `name=camsrc` as the element instance name. Set `camera=0` for `qtiqmmfsrc` camera selection.
+Use `name=camsrc` as the element instance name. Set `camera=0` for `qticamsrc` camera selection. Use `qtiqmmfsrc` instead of `qticamsrc` when the user explicitly requests it or when `qticamsrc` is confirmed absent on the target.
 If the user provides resolution or framerate, use those exact values instead of the default. If the prompt omits them, keep the `1920x1080 @ 30fps` default concrete in generated commands/C apps and document it in README assumptions.
 
 Alternative camera caps used in sample Python/C++ apps:
 
 ```text
-qtiqmmfsrc camera=0 name=camsrc ! video/x-raw,format=NV12_Q08C,width=<W>,height=<H>,framerate=<FPS>/1
+qticamsrc camera=0 name=camsrc ! video/x-raw,format=NV12_Q08C,width=<W>,height=<H>,framerate=<FPS>/1
 ```
 
 ## USB Camera Input
@@ -371,7 +371,7 @@ qtivcomposer name=comp \
 ## File Output
 
 **IO mode selection for v4l2 encoders depends on the upstream source (v4l2 driver 1.4+):**
-- **Camera source** (`qtiqmmfsrc`/`qticamsrc` upstream): `capture-io-mode=4 output-io-mode=5` — encoder imports the camera's natively-allocated DMA buffer FDs
+- **Camera source** (`qticamsrc`/`qtiqmmfsrc` upstream): `capture-io-mode=4 output-io-mode=5` — encoder imports the camera's natively-allocated DMA buffer FDs
 - **File or RTSP source** (upstream decoded via `v4l2h264dec`/`v4l2h265dec`): `capture-io-mode=4 output-io-mode=4` — driver manages both sides
 - **AV record** (encoder feeds `mp4mux` alongside audio): `capture-io-mode=4 output-io-mode=5` regardless of source
 
@@ -384,7 +384,7 @@ H.264 file recording from file/RTSP source:
 H.264 file recording from camera source:
 
 ```text
-qtiqmmfsrc ... ! v4l2h264enc capture-io-mode=4 output-io-mode=5 ! h264parse ! mp4mux ! filesink location=<OUTPUT_MP4>
+qticamsrc ... ! v4l2h264enc capture-io-mode=4 output-io-mode=5 ! h264parse ! mp4mux ! filesink location=<OUTPUT_MP4>
 ```
 
 H.264 RTSP-serving output (any source):
