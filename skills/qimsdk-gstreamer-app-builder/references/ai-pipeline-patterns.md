@@ -97,7 +97,7 @@ Use this route when the user asks for palm detection → hand landmark → gestu
 - Use Template 11 in this file with `artifact-contract.md` when generating an artifact.
 - **Do NOT use** the standard two-stage daisy-chain template — gesture recognition uses a special topology
 - `delegate=gpu` for all stages (not external delegate)
-- `qtimetatransform module=roi-palmd` is inserted on the main path between `metamux_1` and `t_split_2`
+- `metamux_1`'s main output links directly to `t_split_2` — no `qtimetatransform` on this path
 - Stage 2 inference output splits via `t_split_4` into hlandmark branch AND tensor+gesture-inference branch
 - Stage 3 uses two sequential `qtimltflite` elements (embedder + classifier) with NO queue between them
 - Stage 3 final postprocess uses `module=mobilenet`
@@ -217,7 +217,7 @@ Minimum branch requirements:
 Documentation and examples repeatedly use this pattern for single-stream detection:
 
 ```text
-filesrc/qtiqmmfsrc/rtspsrc → decode to NV12 → queue → tee
+filesrc/qticamsrc/rtspsrc → decode to NV12 → queue → tee
 tee main branch (no queue) → qtimetamux
 tee AI branch → queue → qtimlvconverter → queue → qtimltflite/qtimlqnn → queue → qtimlpostprocess → text/x-raw → queue → qtimetamux
 qtimetamux → qtivoverlay → sink
@@ -279,7 +279,7 @@ The final AI stage is not always display. Metadata can also be:
 When a user requests **raw passthrough + AI overlay composed side-by-side** from a single camera, use the **two-tee topology**:
 
 ```text
-qtiqmmfsrc → NV12 caps → queue → tee name=t_src
+qticamsrc → NV12 caps → queue → tee name=t_src
 t_src raw branch  → queue → qtivcomposer (sink_0)
 t_src AI branch   → queue → tee name=t
   t main branch   → queue → qtimetamux (obj_mux)
@@ -295,7 +295,7 @@ qtivcomposer → queue → waylandsink fullscreen=true sync=true
 - The AI branch uses standard Topology A (qtimetamux + qtivoverlay) BEFORE entering the composer
 - `comp.sink_1` receives the overlaid video (NV12) from `qtivoverlay`, NOT raw tensors or text/x-raw
 - `comp.sink_0` receives the raw NV12 video from `t_src`
-- `qtiqmmfsrc` uses `camera=0 name=camsrc` in generated pipelines
+- `qticamsrc` uses `camera=0 name=camsrc` in generated pipelines
 - Composer pad properties use `position="<x, y>"` and `dimensions="<width, height>"` syntax
 
 ## Three-Stream Topology (Single Camera, Display + File Encode)
@@ -303,7 +303,7 @@ qtivcomposer → queue → waylandsink fullscreen=true sync=true
 When a user requests **raw passthrough + AI overlay composed side-by-side on display AND the AI overlay encoded to file** from a single camera, use the **three-tee topology**:
 
 ```text
-qtiqmmfsrc → NV12 caps → queue → tee name=t_src
+qticamsrc → NV12 caps → queue → tee name=t_src
 t_src raw branch   → queue → qtivcomposer (comp.sink_0)
 t_src AI branch    → queue → tee name=t
   t main branch    → queue → qtimetamux (obj_mux)
@@ -328,7 +328,7 @@ qtivcomposer → queue → waylandsink fullscreen=true sync=true
 When a user requests **raw passthrough left + AI overlay right composed to MP4 file AND the AI overlay stream alone encoded to a second MP4 file** from a single camera (no display), use the **three-tee / out_tee topology**:
 
 ```text
-qtiqmmfsrc → NV12 caps → queue → tee name=t_src
+qticamsrc → NV12 caps → queue → tee name=t_src
 t_src raw branch   → queue → qtivcomposer (comp.sink_0)
 t_src AI branch    → queue → tee name=t
   t main branch    → queue → qtivtransform → NV12 → qtimetamux (obj_mux)
@@ -460,7 +460,7 @@ qtimlpostprocess module=<MODULE> labels=<labels.json>
 
 # QAIRT HTP — swap inference stage only when QAIRT is requested or model evidence requires it
 qtimlvconverter ! \
-qtimlqairt model=<model>.dlc backend=libQairtHtp.so ! \
+qtimlqairt model=<model>.dlc backend=htp ! \
 qtimlpostprocess module=<MODULE> labels=<labels.json>
 
 # ONNX QNN — swap inference stage only after target plugin availability is verified
@@ -716,7 +716,7 @@ Add `qtimlmetaextractor` only when an upstream element in the request produces *
 
 Add `qtimetatransform` only for the documented multi-stage handoffs where one stage's ROI/label metadata must be reshaped before the next stage consumes it — do not use it as a generic "metadata processing" placeholder.
 
-- `module=roi-palmd` — gesture-recognition Stage 1→2 handoff. See Template 11 in this file for the canonical placement and pipeline structure.
+- Gesture recognition's Stage 1→2 handoff does not use a `qtimetatransform`; `metamux_1`'s main output links directly to the next `tee`. See Template 11 in this file for the canonical pipeline structure.
 - `module=roi-label-moving-average` — smooths/averages ROI label confidence across frames; use only when the user asks for temporal smoothing/stabilization of detection labels (distinct from `qtimlpostprocess`'s own `bbox-stabilization=true`, which stabilizes box coordinates, not label confidence).
 - `module=roi-auto-framing` — auto-framing ROI transform; use only when the user asks for auto-framing behavior.
 - `module=roi-person-merge` — person ROI merge transform; use only when the request needs person ROI merging between stages.
@@ -820,16 +820,16 @@ gst-launch-1.0 -e --gst-debug=2 \
 - `settings="{\"confidence\": <CONF>}"` on `qtimlpostprocess` — only when user provides a confidence threshold value
 - `settings=<PATH>` on `qtimlpostprocess` — only when user provides a settings file path
 
-## Camera Source Adaptation (qtiqmmfsrc)
+## Camera Source Adaptation (qticamsrc)
 
-When the source is `qtiqmmfsrc` instead of a file source, start from the documented file-source topology and change only the source chain. This skeleton has no `qtivcomposer`, so the writability transform (SKILL.md's *Buffer writability — `qtivoverlay` and `qtivcomposer`*) does not apply to it.
+When the source is `qticamsrc` instead of a file source, start from the documented file-source topology and change only the source chain. This skeleton has no `qtivcomposer`, so the writability transform (SKILL.md's *Buffer writability — `qtivoverlay` and `qtivcomposer`*) does not apply to it.
 
 **Separate rule — ROI metadata preservation:** in a daisy-chain, never insert a video transform (`qtivtransform`, `videoconvert`, etc.) on an inter-stage branch that carries Stage 1 ROI metadata into a later stage — here, the `t_split_2 → metamux_2` branch. Stage 2 `qtimlvconverter` in `roi-batch-cumulative` mode reads that ROI metadata; a transform on this branch strips or invalidates it, causing full-frame fallback or missing boxes.
 
 Camera-source skeleton (only the source differs from the file skeleton):
 
 ```bash
-qtiqmmfsrc name=camsrc ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1 ! queue ! \
+qticamsrc name=camsrc ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1 ! queue ! \
 tee name=t_split_1 \
 t_split_1. ! queue ! stage_01_preproc. ... ! text/x-raw ! queue ! qtimetamux name=metamux_1 \
 t_split_1. ! queue ! metamux_1.   ← no qtivtransform needed here (no qtivcomposer in this shape)
@@ -1460,7 +1460,7 @@ Single ISP camera: raw passthrough on left, AI inference + overlay on right, com
 
 ```bash
 gst-launch-1.0 -e --gst-debug=2 \
-  qtiqmmfsrc camera=0 name=camsrc ! video/x-raw,format=NV12,width=<W>,height=<H>,framerate=<FPS>/1 ! queue ! tee name=t_src \
+  qticamsrc camera=0 name=camsrc ! video/x-raw,format=NV12,width=<W>,height=<H>,framerate=<FPS>/1 ! queue ! tee name=t_src \
   t_src. ! queue ! comp.sink_0 \
   t_src. ! queue ! tee name=t \
   t. ! queue ! obj_mux. \
@@ -1495,7 +1495,7 @@ Single ISP camera: raw passthrough on left, AI overlay on right (display), and A
 
 ```bash
 gst-launch-1.0 -e --gst-debug=2 \
-  qtiqmmfsrc camera=0 name=camsrc ! video/x-raw,format=NV12,width=<W>,height=<H>,framerate=<FPS>/1 ! queue ! tee name=t_src \
+  qticamsrc camera=0 name=camsrc ! video/x-raw,format=NV12,width=<W>,height=<H>,framerate=<FPS>/1 ! queue ! tee name=t_src \
   t_src. ! queue ! comp.sink_0 \
   t_src. ! queue ! tee name=t \
   t. ! queue ! obj_mux. \
@@ -1537,7 +1537,7 @@ Single ISP camera: raw passthrough left + AI overlay right composed to **MP4 fil
 
 ```bash
 gst-launch-1.0 -e --gst-debug=2 \
-  qtiqmmfsrc camera=0 name=camsrc ! video/x-raw,format=NV12,width=<W>,height=<H>,framerate=<FPS>/1 ! queue ! tee name=t_src \
+  qticamsrc camera=0 name=camsrc ! video/x-raw,format=NV12,width=<W>,height=<H>,framerate=<FPS>/1 ! queue ! tee name=t_src \
   t_src. ! queue ! comp.sink_0 \
   t_src. ! queue ! tee name=t \
   t. ! queue ! obj_mux. \
@@ -1574,7 +1574,7 @@ Producer:
 
 ```bash
 gst-launch-1.0 -e --gst-debug=2 \
-  qtiqmmfsrc camera=0 ! video/x-raw,format=NV12,width=<W>,height=<H>,framerate=<FPS>/1 ! \
+  qticamsrc camera=0 ! video/x-raw,format=NV12,width=<W>,height=<H>,framerate=<FPS>/1 ! \
   queue ! qtisocketsink socket=<SOCKET_PATH>
 ```
 
@@ -1817,26 +1817,26 @@ tee name=<OBJ_TEE> \
 
 ### Camera Source Adaptation for the 4-Stream AI Wall
 
-Templates 9/9b are written with four independent `filesrc` decode chains because each stream's video is unrelated. When the request is for a single physical camera feeding all four AI branches instead, do not open `qtiqmmfsrc` four times — a device generally exposes one live feed per `camera=<N>`, and four concurrent opens of the same camera index is not a valid pattern.
+Templates 9/9b are written with four independent `filesrc` decode chains because each stream's video is unrelated. When the request is for a single physical camera feeding all four AI branches instead, do not open `qticamsrc` four times — a device generally exposes one live feed per `camera=<N>`, and four concurrent opens of the same camera index is not a valid pattern.
 
-Use one `qtiqmmfsrc`, teed four ways, in place of the four `filesrc → qtdemux → h264parse → v4l2h264dec` chains:
+Use one `qticamsrc`, teed four ways, in place of the four `filesrc → qtdemux → h264parse → v4l2h264dec` chains:
 
 ```text
-qtiqmmfsrc camera=0 name=camsrc ! video/x-raw,format=NV12,width=<W>,height=<H>,framerate=<FPS>/1 ! queue ! tee name=wall_src
+qticamsrc camera=0 name=camsrc ! video/x-raw,format=NV12,width=<W>,height=<H>,framerate=<FPS>/1 ! queue ! tee name=wall_src
 wall_src. ! queue ! tee name=<CLASS_TEE>   ← feeds Template 9/9b's classification branch
 wall_src. ! queue ! tee name=<FACE_TEE>    ← feeds the face-detection branch
 wall_src. ! queue ! tee name=<SEG_TEE>     ← feeds the segmentation branch
 wall_src. ! queue ! tee name=<OBJ_TEE>     ← feeds the object-detection branch
 ```
 
-Everything downstream of each `<..._TEE>` — preprocess, inference, postprocess, overlay/mix, composition — is unchanged from Templates 9/9b, including the `qtivtransform` on the classification/face/object passthrough branches. If multiple independent camera devices are genuinely available, use one `qtiqmmfsrc camera=<N>` per stream instead of the shared-tee form above.
+Everything downstream of each `<..._TEE>` — preprocess, inference, postprocess, overlay/mix, composition — is unchanged from Templates 9/9b, including the `qtivtransform` on the classification/face/object passthrough branches. If multiple independent camera devices are genuinely available, use one `qticamsrc camera=<N>` per stream instead of the shared-tee form above.
 
 ## 11) Three-Stage Gesture Recognition Daisy-Chain (File → Display)
 
 **Canonical gesture recognition pipeline** — Stage 1 detects palms; Stage 2 estimates hand landmarks on palm ROIs; Stage 3 runs gesture embedding (MODEL_NAME_3) followed by gesture classification (MODEL_NAME_4). This pipeline uses a special topology distinct from the standard two-stage daisy-chain.
 
 **Key structural differences from standard two-stage daisy-chain:**
-- `qtimetatransform module=roi-palmd` is inserted **between `metamux_1` and `t_split_2`** — required to transform palm ROI metadata into cropped regions for the landmark stage
+- `metamux_1`'s main output links **directly** to `t_split_2` — no `qtimetatransform` on this path
 - Stage 1 postprocess uses `bbox-stabilization=true` — canonical property for palm detection
 - Stage 2 `qtimlvconverter` uses `mode=roi-batch-cumulative` **without** `image-disposition=centre`
 - Stage 2 inference output splits into TWO postprocess branches via `tee name=t_split_4`:
@@ -1875,8 +1875,7 @@ gst-launch-1.0 -e --gst-debug=2 \
   filesrc location=<INPUT_FILE> ! qtdemux ! h264parse ! \
   v4l2h264dec capture-io-mode=4 output-io-mode=4 ! video/x-raw,format=NV12 ! queue ! \
   tee name=t_split_1 \
-  t_split_1. ! queue ! qtimetamux name=metamux_1 ! queue ! qtimetatransform module=roi-palmd ! \
-  queue ! tee name=t_split_2 \
+  t_split_1. ! queue ! qtimetamux name=metamux_1 ! queue ! tee name=t_split_2 \
   t_split_1. ! queue ! stage_01_preproc. \
   stage_01_preproc. ! queue ! stage_01_inference. \
   stage_01_inference. ! queue ! stage_01_postproc. \
@@ -1892,10 +1891,10 @@ gst-launch-1.0 -e --gst-debug=2 \
 ```
 
 **Key structural rules:**
-- `qtimetatransform module=roi-palmd` is placed on the MAIN PATH after `metamux_1`, before `tee name=t_split_2` — this is mandatory for gesture recognition to convert palm metadata into ROI crops
+- `metamux_1`'s main output links **directly** to `tee name=t_split_2` — no `qtimetatransform` on this path.
 - `t_split_1` AI branch goes to `stage_01_preproc.` and feeds `metamux_1.` with `text/x-raw`
 - `t_split_1` main branch goes to `qtimetamux name=metamux_1` (passthrough pad, listed FIRST)
-- `metamux_1` main output is chained: `! queue ! qtimetatransform module=roi-palmd ! queue ! tee name=t_split_2`
+- `metamux_1` main output is chained: `! queue ! tee name=t_split_2`
 - `t_split_2` main branch goes to `qtimetamux name=metamux_2` (listed FIRST on t_split_2)
 - `metamux_2` main output goes to `qtivoverlay ! queue ! waylandsink` — listed immediately after metamux_2 declaration
 - `t_split_2` AI branch listed AFTER the sink path: `t_split_2. ! queue ! stage_02_preproc.`
@@ -1919,7 +1918,7 @@ gst-launch-1.0 -e --gst-debug=2 \
 - `qtivoverlay ! queue ! v4l2h264enc capture-io-mode=4 output-io-mode=4 ! h264parse ! mp4mux ! filesink location=<OUTPUT_MP4>` — the `queue` between `qtivoverlay` and `v4l2h264enc` is REQUIRED
 - **No `sync=false`** on `filesink` for single-output (file-only) gesture recognition pipelines
 - `v4l2h264enc` requires `capture-io-mode=4`; `output-io-mode` depends on upstream source — see `source-sink-patterns.md` File Output section (4 for file/RTSP, 5 for camera source or AV record)
-- All other structural rules from Template 11 apply unchanged (qtimetatransform, t_split_4, Stage 3 dual-model, only two metamux elements, delegate=gpu, etc.)
+- All other structural rules from Template 11 apply unchanged (metamux_1 links directly to t_split_2 with no qtimetatransform, t_split_4, Stage 3 dual-model, only two metamux elements, delegate=gpu, etc.)
 
 ```bash
 gst-launch-1.0 -e --gst-debug=2 \
@@ -1943,8 +1942,7 @@ gst-launch-1.0 -e --gst-debug=2 \
   filesrc location=<INPUT_FILE> ! qtdemux ! h264parse ! \
   v4l2h264dec capture-io-mode=4 output-io-mode=4 ! video/x-raw,format=NV12 ! queue ! \
   tee name=t_split_1 \
-  t_split_1. ! queue ! qtimetamux name=metamux_1 ! queue ! qtimetatransform module=roi-palmd ! \
-  queue ! tee name=t_split_2 \
+  t_split_1. ! queue ! qtimetamux name=metamux_1 ! queue ! tee name=t_split_2 \
   t_split_1. ! queue ! stage_01_preproc. \
   stage_01_preproc. ! queue ! stage_01_inference. \
   stage_01_inference. ! queue ! stage_01_postproc. \

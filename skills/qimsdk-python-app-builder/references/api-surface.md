@@ -172,7 +172,7 @@ Additional filter helpers confirmed by the SDK:
 
 - `VideoFilter.colorimetry(value)`, `.range(value)`, `.interlace(mode)`, `.pixel_aspect_ratio(num, den=1)`
 - `H264Filter.profile(profile)`, `.level(level)`, `.stream_format(fmt)`, `.alignment(value)`, `.codec_data(value)`, `.set(key, value)`
-- `TensorFilter.Type`, `.type(t)`, `.dimensions(*dims)`; `.dimensions(...)` also accepts multi-tensor dimension lists
+- `TensorFilter.Type`, `.type(t)` sets one type applied to every tensor, or `.type([t1, t2, ...])` sets one type per tensor (mixed-dtype buffers, e.g. one INT32 tensor and one FLOAT32 tensor), matching the order passed to `.dimensions(*dims)`; `.dimensions(...)` also accepts multi-tensor dimension lists
 - `TextFilter.add(expr)`
 - `AudioFilter.format(fmt)`, `.channels(n)`, `.rate(hz)`, `.layout(layout)` using string values or `AudioFormat` / `AudioLayout`
 

@@ -1,6 +1,6 @@
 ---
 id: qimsdk.gstreamer.app_builder
-version: 1.1
+version: 1.2
 status: draft
 tech_area: [qimsdk, gstreamer, application_generation]
 skill_category: app_generation
@@ -11,24 +11,28 @@ related_skills:
   - qimsdk.cpp.app_builder
   - qimsdk.python.app_builder
   - qimsdk.deploy
+  - qimsdk.model_onboarding
+  - qimsdk.debug
 applicable_products:
   - Qualcomm Linux platforms with QIM SDK GStreamer plugins
+  - Downstream LE/Yocto products with a complete existing project and target evidence
 applicable_releases:
   - "1"
 region: global
 required_inputs:
+  - software_product_family
   - requested_artifact_type
   - pipeline_intent
   - input_source
   - output_target
   - runtime_values
 document_references:
-  - id: qimsdk-agentic-skills/qimsdk-gstreamer-app-builder/SKILL.md
+  - id: skills/prod/qimsdk-gstreamer-app-builder/SKILL.md
     revision: 1
     title: QIM SDK GStreamer App Builder Skill
     section: Full skill router
     relationship: informational
-  - id: qimsdk-agentic-skills/qimsdk-gstreamer-app-builder/references
+  - id: skills/prod/qimsdk-gstreamer-app-builder/references
     revision: 1
     title: QIM SDK GStreamer App Builder References
     section: generation rules, plugin catalog, source/sink patterns, AI and multimedia patterns, C app development, artifact contract
@@ -51,6 +55,15 @@ This skill generates, debugs, validates, and packages QIM SDK GStreamer artifact
 - GStreamer C sample app artifacts.
 - Multimedia, AI, LiteRT/TFLite, QNN, SNPE, ONNX, ML-bin, daisy-chain, batching, multistream, composition, metadata, zero-copy, and runtime-management patterns covered by this skill bundle.
 - Artifact folders with `pipeline.sh` or `main.c`/`CMakeLists.txt` plus `README.md`.
+- Independently installable upstream QLI and downstream LE/Yocto guidance,
+  including skill-local plugin facts, command rules and inventory snapshots.
+- Native LE C examples for Codec2 recording, transform/Appsink, on-demand
+  JPEG and worker-driven interval JPEG/YUV/Bayer capture. An explicit
+  `le-gstreamer` profile uses public C APIs and the existing Yocto recipe;
+  the upstream `sample-utils` contract remains unchanged.
+- Explicit LE video-pad role contracts, validated independently of generated
+  README text; the interval-burst cache includes registered-enum readback,
+  raw-image layout evidence and worker completion logging.
 
 **Out of scope:**
 - Python `qimsdk` app generation.
@@ -81,6 +94,7 @@ Before applying this skill, the agent must have confirmed:
 
 | Input | Description | Example |
 |---|---|---|
+| software_product_family | Upstream QLI or downstream LE/Yocto, declared by the user or resolved from workspace evidence. | `upstream`, `downstream` |
 | requested_artifact_type | Whether the user wants a gst-launch artifact, GStreamer C app, plugin lookup, validation, or edit. | `gst-launch`, `C app`, `plugin lookup` |
 | pipeline_intent | The functional goal and major topology requirements. | object detection overlay, AI wall, AV record |
 | input_source | Source type and path/device when relevant. | MP4 file, `qtiqmmfsrc camera=0`, RTSP URL |
@@ -90,6 +104,17 @@ Before applying this skill, the agent must have confirmed:
 If any required input affects topology or element selection and is missing, the agent should ask a targeted clarification before generating.
 
 ## Procedure / Decision Logic
+
+### Resolve the Family and Evidence
+
+Resolve `family=upstream` or `family=downstream` before selecting elements.
+Use this skill's own `references/sp-profiles.md`. On downstream, read its
+local `workspace-contract.md`, `command-rules.md` and LE catalog section;
+validate exact plugin/build facts against the existing project and target.
+Source-registration inventory is not runtime support evidence. A C app also
+requires the project's actual C headers and build/install contract.
+Read the skill-local `downstream-c-apps.md` to choose the evidenced C profile;
+ordinary LE C need not import upstream sample-app utility headers.
 
 ### Classify the Request
 
@@ -101,7 +126,7 @@ Use `SKILL.md` routing to load only matching references. Always use `references/
 
 ### Ground Generation
 
-For gst-launch and C app generation, load `references/example-retrieval.md` and run `rank_examples.py` to ground the draft in known-good examples. Retrieval is context, not a shortcut; every element still needs verification against the skill references.
+For gst-launch and C app generation, load `references/example-retrieval.md` and run `rank_examples.py` to ground the draft in known-good examples. Each result declares the family in which its cached artifact was validated. Keep ranking family-neutral, but use a differently labeled hit only as a topology seed: re-establish every target-family plugin, property, build, and deployment detail from the target references and required evidence. If no verified target-family path exists, state the gap rather than inventing a substitute, switching families, or silently narrowing scope. Retrieval is context, not a shortcut; every element still needs verification against the skill references.
 
 ### Generate and Validate Artifacts
 
@@ -111,8 +136,8 @@ Create the required files for the selected artifact type, follow `references/art
 
 | Document ID | Revision | Title | Section | Relationship |
 |---|---|---|---|---|
-| `qimsdk-agentic-skills/qimsdk-gstreamer-app-builder/SKILL.md` | 1 | QIM SDK GStreamer App Builder Skill | Full skill router | Informational |
-| `qimsdk-agentic-skills/qimsdk-gstreamer-app-builder/references` | 1 | QIM SDK GStreamer App Builder References | generation rules, plugin catalog, source/sink patterns, AI/multimedia patterns, C app development, artifact contract | Informational |
+| `skills/prod/qimsdk-gstreamer-app-builder/SKILL.md` | 1 | QIM SDK GStreamer App Builder Skill | Full skill router | Informational |
+| `skills/prod/qimsdk-gstreamer-app-builder/references` | 1 | QIM SDK GStreamer App Builder References | generation rules, plugin catalog, source/sink patterns, AI/multimedia patterns, C app development, artifact contract | Informational |
 
 **Related skill files:**
 - `qimsdk.cpp.app_builder` - Generates C++ SDK apps for comparable use cases.

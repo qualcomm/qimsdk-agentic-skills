@@ -628,11 +628,11 @@ Rules for this pattern:
 
 Use this named topology for four-stage gesture recognition requests: palm detection, hand landmark detection, gesture embedding, and gesture classification. Keep this topology in parity with the GStreamer app-builder topology.
 
-Do not approximate gesture recognition as a generic four-stage daisy-chain with one `qtimetamux` per model stage. Gesture recognition uses two metadata merge points plus a metadata transform:
+Do not approximate gesture recognition as a generic four-stage daisy-chain with one `qtimetamux` per model stage. Gesture recognition uses two metadata merge points with no metadata transform between them:
 
 ```text
 camera/decode -> VideoFilter(NV12) -> split1
-split1 video branch -> metamux_1 -> qtimetatransform(module=roi-palmd) -> split2
+split1 video branch -> metamux_1 -> split2
 split1 palm branch -> queue -> qtimlvconverter(image-batch-non-cumulative)
                   -> qtimltflite(hand_detector, delegate=gpu)
                   -> qtimlpostprocess(module=palmd, labels, settings, results=1, bbox-stabilization=true)
@@ -653,9 +653,6 @@ split3 gesture branch -> qtimlpostprocess(module=tensor)
 Minimal C++ link shape:
 
 ```cpp
-qti::Element metatransform("qtimetatransform", "roi_transform");
-metatransform.set("module", "roi-palmd");
-
 pipeline
     .add("tee", "split1")
     .add("queue", "q_stage1")
@@ -666,7 +663,6 @@ pipeline
          "results", 1, "bbox-stabilization", true)
     .add_stream_filter("stage1_text", qti::TextFilter())
     .add("qtimetamux", "metamux_1")
-    .add(metatransform)
     .add("tee", "split2")
     .add("queue", "q_stage2")
     .add("qtimlvconverter", "stage_02_preproc", "mode", "roi-batch-non-cumulative")
@@ -688,7 +684,7 @@ pipeline
     .link("split1", "metamux_1")
     .link("split1", "q_stage1", "stage_01_preproc", "stage_01_inference",
           "stage_01_postproc", "stage1_text", "metamux_1")
-    .link("metamux_1", "roi_transform", "split2")
+    .link("metamux_1", "split2")
     .link("split2", "metamux_2")
     .link("split2", "q_stage2", "stage_02_preproc", "stage_02_inference", "split3")
     .link("split3", "stage_02_1_postproc", "landmark_text", "metamux_2")
@@ -701,7 +697,7 @@ Rules for this pattern:
 
 - Preserve user-provided source plugin names and model/label/settings paths. If the user says `qticamsrc`, use `qticamsrc`; do not rewrite it to `qtiqmmfsrc`.
 - Use exactly two `qtimetamux` merge points: one after palm detection and one for final hand landmarks plus gesture labels.
-- Place `qtimetatransform module="roi-palmd"` on the main stream after `metamux_1`, before `split2`.
+- `metamux_1`'s main output links directly to `split2` — do not insert a `qtimetatransform` on this path.
 - Stage 2 must split after landmark inference. One branch performs `hlandmark`; the other performs `tensor -> gesture_embedder inference -> gesture_classifier inference -> mobilenet`.
 - Stage 3 and stage 4 are inference-only between `qtimlpostprocess module=tensor` and the final `qtimlpostprocess module=mobilenet`; do not add `qtimlvconverter` stages for them unless a reference or user request explicitly requires it.
 - For the prompt mode `roi-batch-non-cumulative`, preserve that mode. Do not override it with the generic two-stage `roi-batch-cumulative` default.

@@ -8,6 +8,17 @@ Canonical GStreamer C app generation, API usage, build, callbacks, and C-specifi
 
 Load for any generated or reviewed GStreamer C sample app.
 
+## Downstream Build-Profile Override
+
+For `family=downstream`, read `downstream-c-apps.md` before applying the
+sample-app utility templates below. Resolve the C profile from the current
+workspace: `sample-utils` retains the helper/header/link rules;
+`le-gstreamer` uses public C APIs, application-owned lifecycle and the
+existing LE recipe. The explicit LE profile overrides only conflicting
+upstream helper/build assumptions, not topology, enum, ownership or error
+handling requirements. Do not reduce requested native behavior to a shell
+command or fabricate C++ CameraMetadata APIs in C.
+
 ## This File Owns
 
 - C app structure and lifecycle
@@ -67,7 +78,7 @@ More inputs, more AI stages = more tees. See Step 4 for topology choice.
 
 Use `source-sink-patterns.md`. Key decisions:
 - `filesrc`/`rtspsrc` have dynamic pads → need `on_pad_added` callback in C
-- `qtiqmmfsrc` has static pads → no callback needed
+- `qticamsrc`/`qtiqmmfsrc` have static pads → no callback needed
 - USB camera may need `qtivtransform` if format is YUY2 (not NV12)
 - After decode, always capsfilter to `video/x-raw,format=NV12` before the AI chain
 
@@ -229,7 +240,7 @@ Use the three-stage face recognition topology from `ai-pipeline-patterns.md` Tem
 - Uses **Topology A** (`qtimetamux` + `qtivoverlay`) end-to-end, not `qtivcomposer` — each stage's `qtimlpostprocess` output is `text/x-raw`, muxed via its own `qtimetamux` instance (3 total: detection, landmark, recognition), not a BGRA mask blended by a composer.
 - Stage order is fixed: detection (`qfd`) → landmark/3DMM pose (`lite-3dmm`) → recognition (`qfr`). Do not run recognition on the raw detection ROI — it must consume the landmark-aligned crop from stage 2.
 - Stage 1 `qtimlvconverter mode=image-batch-non-cumulative`; Stages 2 and 3 use `mode=roi-batch-cumulative` (set the enum either with `g_object_set_property` and `GValue` or `gst_element_set_enum_property`; match whichever pattern the rest of the generated file uses for consistency).
-- Preferred sources are camera (`qtiqmmfsrc`) or RTSP (`rtspsrc → rtph264depay → h264parse → v4l2h264dec`). A file-source variant (`filesrc → qtdemux → h264parse → v4l2h264dec`) is structurally valid because the stages downstream of decode are the same; flag it as an extrapolated source variant if generated.
+- Preferred sources are camera (`qticamsrc`) or RTSP (`rtspsrc → rtph264depay → h264parse → v4l2h264dec`). A file-source variant (`filesrc → qtdemux → h264parse → v4l2h264dec`) is structurally valid because the stages downstream of decode are the same; flag it as an extrapolated source variant if generated.
 - Each stage's `qtimlpostprocess` needs its own `labels`/`settings`/`results` — never share one `GValue`/string across stages. See Template 17's per-stage table in `ai-pipeline-patterns.md` for exactly which of labels/settings each stage requires (stage 2 has no labels file at all).
 - Module IDs resolved via `get_enum_value(element, "module", "<nick>")` per stage — `"qfd"`, `"lite-3dmm"`, `"qfr"` in that order; never hardcode enum integers (see Module Nick Names Reference above).
 
@@ -247,28 +258,28 @@ For multimedia C apps (no AI inference), load `multimedia-pipeline-patterns.md` 
 
 ### Camera Single-Stream Display
 ```
-qtiqmmfsrc → NV12 caps → waylandsink
+qticamsrc → NV12 caps → waylandsink
 ```
 No tee, no AI, no dynamic pads. `gst_element_link()` works without explicit pad request.
 
 ### Camera Single-Stream Encode
 ```
-qtiqmmfsrc → NV12 caps → queue → v4l2h264enc → queue → h264parse → mp4mux → queue → filesink
+qticamsrc → NV12 caps → queue → v4l2h264enc → queue → h264parse → mp4mux → queue → filesink
 ```
 Multi-pad: declare `video_0::type=preview video_1::type=video` via `gst_child_proxy_set()`. Queue before encoder.
 
 ### Camera JPEG Snapshot + Encode (QLI only, gst-pipeline-app)
 ```
-qtiqmmfsrc (video_N pad) → NV12 caps → queue → v4l2h264enc → mp4mux → filesink
-qtiqmmfsrc (image_N pad) → JPEG → multifilesink
-qtiqmmfsrc (video_N pad) → NV12 caps → waylandsink
+qticamsrc (video_N pad) → NV12 caps → queue → v4l2h264enc → mp4mux → filesink
+qticamsrc (image_N pad) → JPEG → multifilesink
+qticamsrc (video_N pad) → NV12 caps → waylandsink
 ```
 Image pad request: `gst_element_request_pad_simple(camsrc, "image_1")`. No `qtijpegenc`.
 
 ### Multi-Camera Compose + Encode + UDP (side-by-side or PiP)
 ```
-qtiqmmfsrc(cam0) → NV12 caps → queue → qtivcomposer.sink_0
-qtiqmmfsrc(cam1) → NV12 caps → queue → qtivcomposer.sink_1
+qticamsrc(cam0) → NV12 caps → queue → qtivcomposer.sink_0
+qticamsrc(cam1) → NV12 caps → queue → qtivcomposer.sink_1
 qtivcomposer → queue → tee
 tee → queue → v4l2h264enc → mp4mux → filesink
 tee → queue → v4l2h264enc → h264parse config-interval=-1 → rtph264pay → udpsink
@@ -306,7 +317,7 @@ Dual `pad-added` routing via caps inspection. See `c-app-development.md` — qtd
 ### AV Record (camera + microphone → MP4)
 ```
 pulsesrc → audio/x-raw caps → audioconvert → queue → lamemp3enc → queue → mpegaudioparse → queue → mp4mux.
-qtiqmmfsrc → NV12 caps (interlace-mode=progressive,colorimetry=bt601) → queue → v4l2h264enc(output-io-mode=dmabuf-import) → queue → h264parse → mp4mux. → filesink
+qticamsrc → NV12 caps (interlace-mode=progressive,colorimetry=bt601) → queue → v4l2h264enc(output-io-mode=dmabuf-import) → queue → h264parse → mp4mux. → filesink
 ```
 `pulsesrc do-timestamp=TRUE provide-clock=FALSE` — both required. `output-io-mode=dmabuf-import` on encoder.
 
@@ -1014,13 +1025,13 @@ Stage 1 `qtimlvconverter` uses the default mode (`image-batch-non-cumulative`) �
 
 ```c
 /* CORRECT */
-gst_element_set_enum_property (qtimetatransform, "module", "roi-palmd");
+gst_element_set_enum_property (qtimetatransform, "module", "roi-auto-framing");
 
 /* WRONG — causes runtime CRITICAL and pipeline failure */
-g_object_set (G_OBJECT (qtimetatransform), "module", "roi-palmd", NULL);  /* WRONG */
+g_object_set (G_OBJECT (qtimetatransform), "module", "roi-auto-framing", NULL);  /* WRONG */
 ```
 
-This applies to all `qtimetatransform` module values (e.g. `roi-palmd` for gesture recognition, `roi-label-moving-average` for label-confidence smoothing, `roi-auto-framing` for auto-framing, and `roi-person-merge` for person ROI merge transforms).
+This applies to all `qtimetatransform` module values (e.g. `roi-label-moving-average` for label-confidence smoothing, `roi-auto-framing` for auto-framing, and `roi-person-merge` for person ROI merge transforms).
 
 ---
 
@@ -1123,6 +1134,76 @@ gst_element_set_enum_property (qtimlvconverter_stage2, "mode",
 gst_element_set_enum_property (qtimlvconverter_stage2, "image-disposition",
     "centre");
 ```
+
+---
+
+## qtimlvconverter — mean/sigma (Preprocessing Normalization)
+
+Only set `mean`/`sigma` for a FLOAT (unquantized) model's input; a quantized
+model's `qtimlvconverter` stage needs neither (leave both unset — the default
+is empty).
+
+**Do not default to `sigma=255`.** `gst-inspect-1.0 qtimlvconverter` documents
+`sigma` as a per-channel "divisor for FLOAT tensors", which reads as the
+standard `(pixel - mean) / sigma` idiom — making `sigma=255` look like the
+obvious way to normalize raw 0-255 pixels into `[0.0, 1.0]`. **This is wrong
+for this element.** Device-measured: `qtimlvconverter`'s GLES pipeline already
+delivers pixels pre-scaled to `[0.0, 1.0]` before `mean`/`sigma` is applied,
+and `sigma` behaves as a **multiplier** on that already-`[0,1]` value. Setting
+`sigma=255` re-multiplies a correct `[0,1]` pixel back toward `[0,255]`,
+silently saturating the model's output (e.g. a score head pinned at `1.0` for
+hundreds of entries every frame) — no build error, no runtime error, just
+wrong results that can look like a decode/postprocess bug instead.
+
+Get the model's measured input `value_range` from `qimsdk-model-onboarding`
+(it owns reading the model's real I/O signature — `metadata.json` /
+`model-io.json`) before writing these properties, rather than guessing:
+
+- **`value_range == [0.0, 1.0]` (most AI Hub float exports):** `mean=[0,0,0]`,
+  `sigma=[1,1,1]` would be a pure no-op, arithmetically identical to leaving
+  the properties unset — `qtimlvconverter` already delivers pixels in this
+  range. **Leave both properties unset**; don't write `g_object_set_property`
+  calls for them just to "be explicit."
+- **Any other `value_range` (e.g. `[-1.0, 1.0]`, ImageNet per-channel
+  mean/std):** real values are needed. For example, `[-1.0, 1.0]` needs
+  `mean=[0.5,0.5,0.5]`, `sigma=[0.5,0.5,0.5]` so that
+  `(x - 0.5) * (1/0.5)` maps the converter's `[0,1]` output to `[-1,1]`:
+
+```c
+/* value_range == [-1.0, 1.0]: mean=[0.5,0.5,0.5], sigma=[0.5,0.5,0.5] --
+ * built as GstValueArray-of-gdouble via the standard GValue append idiom
+ * (gst/gstvalue.h), not element-specific API. Verify empirically, don't
+ * assume -- see the troubleshooting pointer below. */
+GValue mean = G_VALUE_INIT, sigma = G_VALUE_INIT, elem = G_VALUE_INIT;
+gint i;
+
+g_value_init (&mean, GST_TYPE_ARRAY);
+g_value_init (&sigma, GST_TYPE_ARRAY);
+g_value_init (&elem, G_TYPE_DOUBLE);
+
+for (i = 0; i < 3; i++) {
+  g_value_set_double (&elem, 0.5);
+  gst_value_array_append_value (&mean, &elem);
+  g_value_set_double (&elem, 0.5);
+  gst_value_array_append_value (&sigma, &elem);
+}
+g_value_unset (&elem);
+
+g_object_set_property (G_OBJECT (qtimlvconverter), "mean", &mean);
+g_object_set_property (G_OBJECT (qtimlvconverter), "sigma", &sigma);
+
+g_value_unset (&mean);
+g_value_unset (&sigma);
+```
+
+Derive `mean`/`sigma` from the measured `value_range` — never from the
+property doc's "divisor" wording — and verify by comparing the pipeline's raw
+output tensor stats against a host CPU reference-inference run of the same
+exported model. See `references/model-input-normalization.md`
+("Input preprocessing: deriving `qtimlvconverter` `mean`/`sigma` from
+`value_range`") for the full finding and a value table, and its
+`references/troubleshooting.md` Issue 7 if results come back saturated, NaN,
+or stuck on a stale buffer despite verified-correct decode math.
 
 ---
 
@@ -1935,15 +2016,15 @@ Starting directly to PLAYING (not via a bare PAUSED call) does not trigger the a
 ---
 ## Camera Source in C Apps
 
-**Default element name:** `qtiqmmfsrc` unless `qticamsrc` is explicitly requested or confirmed on the target. `qticamsrc` and `qtiqmmfsrc` share the same source type and property/pad behavior in the refreshed catalog, but target package availability and rank differ.
+**Default element name:** `qticamsrc`. Use `qtiqmmfsrc` instead when the user explicitly requests it or when `qticamsrc` is confirmed absent on the target. `qticamsrc` and `qtiqmmfsrc` share the same source type and property/pad behavior, but target package availability and rank differ.
 
-For portable sample-app-style camera code, prefer `create_camera_source_bin("camera_source_bin")` from `gst_sample_apps_utils` when the app does not need direct camera-specific controls. The helper returns a CamX-backed `qtiqmmfsrc` when CamX is present; otherwise it builds a fallback `libcamerasrc -> qtivtransform` bin with a ghost `src` pad. Use direct `qtiqmmfsrc`/`qticamsrc` element creation when the request needs camera properties, per-pad properties, image pads, action signals, EIS/VHDR, or explicit pad activation.
+For portable sample-app-style camera code, prefer `create_camera_source_bin("camera_source_bin")` from `gst_sample_apps_utils` when the app does not need direct camera-specific controls. The helper returns a CamX-backed `qtiqmmfsrc` when CamX is present; otherwise it builds a fallback `libcamerasrc -> qtivtransform` bin with a ghost `src` pad. Use direct `qticamsrc`/`qtiqmmfsrc` element creation when the request needs camera properties, per-pad properties, image pads, action signals, EIS/VHDR, or explicit pad activation.
 
 ### Basic single-pad setup
 
 ```c
-GstElement *camsrc = gst_element_factory_make("qtiqmmfsrc", "camsrc");
-if (!camsrc) { g_printerr("Failed to create qtiqmmfsrc\n"); goto cleanup; }
+GstElement *camsrc = gst_element_factory_make("qticamsrc", "camsrc");
+if (!camsrc) { g_printerr("Failed to create qticamsrc\n"); goto cleanup; }
 g_object_set(camsrc, "camera", 0, NULL);
 /* Single-pad camera: gst_element_link() works without explicit pad request */
 ```
@@ -1958,7 +2039,7 @@ if (!camsrc) { g_printerr("Failed to create camera source bin\n"); goto cleanup;
 
 ### Multi-pad setup (multiple video streams)
 
-`qtiqmmfsrc`/`qticamsrc` implements `GstChildProxy` — pad properties are set via `gst_child_proxy_set()`:
+`qticamsrc`/`qtiqmmfsrc` implements `GstChildProxy` — pad properties are set via `gst_child_proxy_set()`:
 
 ```c
 /* Request pads by name */
@@ -1996,7 +2077,7 @@ gst_child_proxy_set_property(GST_CHILD_PROXY(camsrc), "video_0::crop", &crop_val
 g_value_unset(&crop_val);
 ```
 
-### Key rules for qtiqmmfsrc/qticamsrc in C apps
+### Key rules for qticamsrc/qtiqmmfsrc in C apps
 
 - Always use `gst_element_request_pad_simple()` — never the deprecated `gst_element_get_request_pad()`
 - For single-stream apps, no pad request needed — `gst_element_link()` uses the default first video pad

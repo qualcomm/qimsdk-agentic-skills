@@ -1,6 +1,6 @@
 ---
 id: qimsdk.cpp.app_builder
-version: 1.1
+version: 1.2
 status: draft
 tech_area: [qimsdk, cpp, application_generation]
 skill_category: app_generation
@@ -11,24 +11,28 @@ related_skills:
   - qimsdk.gstreamer.app_builder
   - qimsdk.python.app_builder
   - qimsdk.deploy
+  - qimsdk.model_onboarding
+  - qimsdk.debug
 applicable_products:
   - Qualcomm Linux platforms with the QIM SDK C++ API
+  - Downstream LE/Yocto targets with verified QIM SDK C++ headers and libraries
 applicable_releases:
   - "1"
 region: global
 required_inputs:
+  - software_product_family
   - application_intent
   - input_source
   - output_target
   - construction_style
   - runtime_values
 document_references:
-  - id: qimsdk-agentic-skills/qimsdk-cpp-app-builder/SKILL.md
+  - id: skills/prod/qimsdk-cpp-app-builder/SKILL.md
     revision: 1
     title: QIM SDK C++ App Builder Skill
     section: Full skill router
     relationship: informational
-  - id: qimsdk-agentic-skills/qimsdk-cpp-app-builder/references
+  - id: skills/prod/qimsdk-cpp-app-builder/references
     revision: 1
     title: QIM SDK C++ App Builder References
     section: API surface, SDK architecture, generation rules, plugin catalog, source/sink patterns, pipeline construction, artifact contract
@@ -51,6 +55,8 @@ This skill generates, debugs, validates, and packages QIM SDK C++ applications t
 - Explicit and fluent pipeline construction patterns.
 - AI, multimedia, ML-bin, AppSrc/AppSink, YAML config mode, custom preprocess, custom postprocess, multistream, composer, and metadata overlay patterns documented by the skill.
 - Artifact folders with `main.cc`, `CMakeLists.txt`, and `README.md`.
+- Self-contained platform/workspace guidance, LE plugin facts and command
+  rules; no GStreamer-builder or shared downstream files are required.
 
 **Out of scope:**
 - `gst-launch-1.0` command generation.
@@ -82,6 +88,7 @@ Before applying this skill, the agent must have confirmed:
 
 | Input | Description | Example |
 |---|---|---|
+| software_product_family | Upstream QLI or downstream LE/Yocto, declared by the user or resolved from workspace evidence. | `upstream`, `downstream` |
 | application_intent | The user-visible app behavior and topology. | camera detection overlay, MP4 decode to encode, event-triggered recording |
 | input_source | Source type and path/device. | MP4 path, RTSP URL, `qticamsrc`, AppSrc |
 | output_target | Display, file, AppSink, metadata, network, or mixed output. | Wayland display, MP4 file, AppSink callback |
@@ -91,6 +98,15 @@ Before applying this skill, the agent must have confirmed:
 If any required input affects topology or SDK API selection and is missing, the agent should ask a targeted clarification before proceeding.
 
 ## Procedure / Decision Logic
+
+### Resolve the Family and SDK Gate
+
+Resolve the family using this skill's local `sp-profiles.md`. Downstream
+requires a complete existing LE project and target evidence under its own
+`workspace-contract.md`, including the actual C++ API, libraries and build
+contract. Source registration or a retrieved upstream example does not prove
+SDK availability. A failed gate blocks C++ generation; do not silently switch
+to a gst-launch command or another language.
 
 ### Classify the App
 
@@ -102,7 +118,7 @@ For generation or edits, load `references/generation-rules.md`, `references/plug
 
 ### Ground in Examples
 
-For app generation, load `references/example-retrieval.md` and run `rank_examples.py`. Use retrieved examples as grounding while still validating every API, property, element, path, and topology rule against the references.
+For app generation, load `references/example-retrieval.md` and run `rank_examples.py`. Each result declares the family in which its cached artifact was validated. Keep ranking family-neutral, but use a differently labeled hit only as a topology seed: re-establish every target-family API, plugin, property, build, and deployment detail from target references and required evidence. If no verified target-family path exists, state the gap rather than inventing a substitute, switching families, or silently narrowing scope. Use retrieved examples as grounding while still validating every API, property, element, path, and topology rule against the references.
 
 ### Generate and Validate the Artifact
 
@@ -112,8 +128,8 @@ Create `<artifact>/main.cc`, `<artifact>/CMakeLists.txt`, and `<artifact>/README
 
 | Document ID | Revision | Title | Section | Relationship |
 |---|---|---|---|---|
-| `qimsdk-agentic-skills/qimsdk-cpp-app-builder/SKILL.md` | 1 | QIM SDK C++ App Builder Skill | Full skill router | Informational |
-| `qimsdk-agentic-skills/qimsdk-cpp-app-builder/references` | 1 | QIM SDK C++ App Builder References | API surface, SDK architecture, generation rules, plugin catalog, source/sink patterns, pipeline construction, artifact contract | Informational |
+| `skills/prod/qimsdk-cpp-app-builder/SKILL.md` | 1 | QIM SDK C++ App Builder Skill | Full skill router | Informational |
+| `skills/prod/qimsdk-cpp-app-builder/references` | 1 | QIM SDK C++ App Builder References | API surface, SDK architecture, generation rules, plugin catalog, source/sink patterns, pipeline construction, artifact contract | Informational |
 
 **Related skill files:**
 - `qimsdk.gstreamer.app_builder` - Generates gst-launch and GStreamer C artifacts for comparable use cases.

@@ -44,7 +44,7 @@ The catalog resolves structural decisions — `module=`, `delegate=`, and whethe
 | DETR-ResNet101 | detr_resnet101_float.tflite | — | yolov8 | yolov8.json | json | external | — | float32 uses external delegate |
 | DETR-ResNet50 | detr_resnet50_float.tflite | — | yolov8 | yolov8.json | none | external | — | float32 uses external delegate |
 | Conditional-DETR-ResNet50 | conditional_detr_resnet50_float.tflite | — | yolov8 | coco_labels.json | json | external | — | float32 uses external delegate |
-| RF-DETR | rf_detr_float.tflite | — | yolov8 | coco_labels.json | json | external | — | float32 uses external delegate |
+| RF-DETR | rf_detr_float.tflite | — | rf-detr | coco_labels.json | json | external | — | float32 uses external delegate; dedicated `rf-detr` postprocess module (decodes separate boxes/logits/classes tensors), not the generic `yolov8` fallback |
 | RTMDet | rtmdet_float.tflite | — | yolov8 | yolov8.json | json | external | — | float32 uses external delegate |
 | Yolo-R | yolor_float.tflite | — | yolov8 | yolov8.json | none | gpu | — | — |
 

@@ -246,15 +246,18 @@ after target plugin availability is confirmed.
 ```cpp
 qti::Element infer("qtimlqairt", "infer");
 infer.set("model", "<QAIRT_DLC_OR_CONTEXT_BIN>");
-infer.set("backend", "libQairtHtp.so");
+infer.set("backend", "htp");
 ```
 
 Supported catalog properties are `model`, `backend`, `priority`, optional
-`layers`/`tensors`, and `qos`. `backend` is the QAIRT backend shared-library name
-(`libQairtHtp.so` for HTP, `libQairtGpu.so` for GPU, `libQairtCpu.so` for CPU); it
-replaces the removed `delegate` enum and is required (non-null) for GPU/HTP. Omit
-output filters unless model evidence requires
-known outputs. Keep the normal tensor topology:
+`tensors`, and `qos`. `backend` is an enum (nicks `cpu`/`gpu`/`htp`) that the
+element maps internally to a backend shared library: `cpu` to
+`libQairtCpu.so`, `gpu` to `libQairtGpu.so`, and `htp` to `libQairtHtp.so` on
+devices with a supported CDSP architecture, or `libQairtDsp.so` otherwise.
+There is no `layers` property — only `tensors` (a list of output tensor
+names used to reorder the model's outputs; when set, it must contain every
+model output). Omit `tensors` unless model evidence requires a specific
+output order. Keep the normal tensor topology:
 
 `qtimlvconverter -> qtimlqairt -> qtimlpostprocess`
 
@@ -268,7 +271,8 @@ C++-specific QAIRT wrapper or property name.
 | `model` | string | — | Path to `.onnx` model file |
 | `execution-provider` | enum | `cpu` | Execution backend |
 | `backend-path` | string | — | Path to QNN backend lib. Required when `execution-provider=qnn`. Example: `/usr/lib/libQnnHtp.so` |
-| `htp-performance-mode` | enum | `default` | HTP performance mode. Only applies when `execution-provider=qnn` |
+| `htp-performance-mode` | enum | `default` | Deprecated HTP performance mode. Only applies when `execution-provider=qnn`; ignored whenever `backend-options` sets an HTP perf-mode. Use `backend-options` instead. |
+| `backend-options` | GstStructure string | — | HTP-only tuning options. Only applies when `execution-provider=qnn`. Syntax: `backend-options="htp,perf-mode=<mode>;"`. Takes precedence over `htp-performance-mode` when both set an HTP perf-mode. |
 | `optimization-level` | enum | `extended` | ONNX Runtime graph optimization level |
 | `threads` | uint | — | Number of threads. Only applies for CPU provider |
 
@@ -312,7 +316,7 @@ gst-launch: `qtimlonnx model=<model.onnx> execution-provider=qnn backend-path=/u
 gst-launch:
 ```
 qtimlonnx model=<model.onnx> execution-provider=qnn backend-path=/usr/lib/libQnnHtp.so \
-  htp-performance-mode=sustained-high-performance
+  backend-options="htp,perf-mode=sustained-high-performance;"
 ```
 
 ---

@@ -1,0 +1,8 @@
+{
+  "file-path": "video.mp4",
+  "det-model": "yolox_quantized.tflite",
+  "det-labels": "yolov8.json",
+  "threshold": 51,
+  "runtime": "dsp",
+  "output-type": "waylandsink"
+}

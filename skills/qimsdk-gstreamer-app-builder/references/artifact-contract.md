@@ -21,6 +21,31 @@ Load whenever creating, modifying, validating, or packaging generated artifacts.
 - Plugin property facts; use plugin-catalog.md
 - C API details; use c-app-development.md
 
+## Downstream Deployment and Build Overrides
+
+For `family=downstream`, use this skill's local `workspace-contract.md` for
+transport, permissions, paths, prerequisites and the existing build backend.
+The scp/ssh and QLI build examples below are upstream defaults, not mandatory
+LE instructions. When the current project/device uses ADB, document an
+explicit-serial push, entry into that device shell, permissions and execution
+in that order, preserving host/recipe executable permissions without device
+chmod. Native binaries use the evidenced install directory. Do not add
+fictitious SSH steps or download a QLI SDK merely
+to satisfy an upstream artifact template.
+
+For native C also load `downstream-c-apps.md`. Only the explicitly evidenced
+`le-gstreamer` profile replaces the upstream sample-app header, shared bus
+helpers and `gstappsutils` link with ordinary GStreamer C and the existing
+Yocto recipe. Select it explicitly for `verify-c-app.sh`; keep the default
+upstream checks unchanged. Deliver `main.c`, `CMakeLists.txt`, and `README.md`,
+then report generation, actual build, runtime, and output validation as
+separate results. A static preflight is not an application PASS.
+
+When the original LE C request specifies a camera video-pad type, supply
+`QIMSDK_EXPECTED_VIDEO_PAD_TYPE` to `verify-c-app.sh` as described in
+`downstream-c-apps.md`. Choose the value from the request/source evidence,
+not the artifact README, and retain the target runtime readback check.
+
 ---
 
 

@@ -191,12 +191,16 @@ def setup_and_build_d(ssh_dc, artifact_path, target_name, build_dir, sdk_url=Non
         _run(f"rm -rf '{app_dir}/build'", timeout=30)
         cmake_cmd = (
             f"bash -c '. {env_script} && cd {app_dir} && "
-            f"cmake -S . -B build 2>&1'"
+            f"cmake -S . -B build 2>&1 && echo __CONFIGURE_OK__'"
         )
         out = _run(cmake_cmd, timeout=300)
         build_log_parts.append(f'[cmake configure]\n{out}')
-        if 'YES' not in _run(f"test -f '{app_dir}/build/CMakeCache.txt' && echo YES || echo NO"):
-            return _fail('cmake configure did not produce build/CMakeCache.txt. See build_log.')
+        # Gate on cmake's exit status, not CMakeCache.txt presence: CMake writes the
+        # cache early and still exits non-zero on a later configure error (e.g. a
+        # missing cmake_minimum_required under CMake 4.x), so a cache-file check
+        # reports a false success. The sentinel only prints when cmake exits 0.
+        if '__CONFIGURE_OK__' not in out:
+            return _fail('cmake configure failed (see build_log).')
         print('  [setup_d] cmake configure OK', flush=True)
 
         state_info = detect_mode_d_state(ssh_dc, bd, target_name)

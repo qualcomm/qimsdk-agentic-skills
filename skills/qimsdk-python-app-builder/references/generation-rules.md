@@ -12,8 +12,23 @@ Ask the user before generating when missing information changes structure:
 - output target is unclear: display, file, AppSink, metadata-only
 - inference runtime is unclear: discrete `qtimltflite`, ML-bin, QNN, SNPE, ONNX
 - AI stage count is unclear: single-stage, parallel, daisy-chain
-- custom preprocess tensor contract is unclear: input planes, tensor shape, scale/letterbox, color order, normalization, quantization
 - custom postprocess output type is unclear: detections, poses, tensors, segmentation, depth, classification
+
+Custom preprocess tensor contract (input planes, tensor shape, scale/letterbox
+disposition, channel order, normalization, quantization) is **not** a reason
+to ask the user or drop straight to a placeholder TODO callback when a real
+model is named. Hand off to `qimsdk-model-onboarding` (preprocess track) first — it measures
+the model's real input signature (via `qimsdk-model-onboarding`'s
+`inspect_model.py`, never just a bundled `metadata.json`) and, per its own
+Defaults rules, resolves resize/letterbox disposition and channel order
+without blocking even when the model's own reference preprocessing doesn't
+state them (see that skill's `references/generation-rules.md` "Defaults — do
+not block on these"). Only generate an honest TODO placeholder here when the
+user explicitly asks for scaffolding/placeholder-only preprocess (no
+onboarding requested), or when onboarding itself reports a fact it could not
+resolve even with its defaults — never as a substitute for running onboarding
+on a named, locally-available model.
+- the request builds an AI pipeline around a FLOAT (unquantized) model through the standard `qtimlvconverter` (`engine=gles`) and the model's measured input `value_range` is not already established in the conversation — do not default to `sigma=255`/`mean=0`; say that `qimsdk-model-onboarding` should measure the real `value_range` first (see `plugin-catalog.md`'s `qtimlvconverter` note), or ask the user for it directly if onboarding isn't available
 
 Use placeholders when only runtime values are missing:
 
@@ -127,7 +142,7 @@ When custom preprocess is requested:
 - add TODO comments for source planes, tensor shape, resize/letterbox, channel order, normalization, quantization, and tensor write
 - return `False` in placeholders that do not write a valid tensor
 - add an inline comment near `return False` explaining that once real tensor conversion writes `outmlframe.get_tensor(...)`, the callback must return `True` so the converter emits output downstream
-- do not fabricate image-to-tensor conversion logic
+- do not fabricate image-to-tensor conversion logic — when the exact conversion math isn't already known, derive it via `qimsdk-model-onboarding` (preprocess track) rather than inventing it
 - do not tell users to call `blit.unmap()` manually; qimsdk unmaps blits after callback return
 - document in README that placeholder custom-preprocess artifacts are not functionally runnable for inference until real tensor-write logic is implemented
 

@@ -23,7 +23,7 @@ const std::string HOME_PATH = expand_home_path();
 
 //  Example pipeline:
 //
-//    src → [videostream] → split1 → q2 → stage_01_preprocessing → q3 → stage_01_inferencing → q1 → stage_01_postprocessing → [mlf_01] → mlmuxer1 → q11 → metatransform → split2 → q5 → stage_02_preprocessing → q6 → stage_02_inferencing → split3 → q7 → stage_02_1_postprocessing → [mlf_02] → mlmuxer2 → q12 → overlay → display
+//    src → [videostream] → split1 → q2 → stage_01_preprocessing → q3 → stage_01_inferencing → q1 → stage_01_postprocessing → [mlf_01] → mlmuxer1 → split2 → q5 → stage_02_preprocessing → q6 → stage_02_inferencing → split3 → q7 → stage_02_1_postprocessing → [mlf_02] → mlmuxer2 → q12 → overlay → display
 //                                                                                                                        └──→ q8 → stage_02_2_postprocessing → q9 → stage_03_1_inferencing → q10 → stage_03_2_inferencing → q4 → stage_03_postprocessing → [mlf_03] → mlmuxer2
 //
 //  The pipeline reads camera frames, runs ML inference and postprocessing,
@@ -64,13 +64,6 @@ void create_and_execute_pipeline() {
 
   // Merges metadata produced by the ML branch with original video frames.
   Element mlmuxer1("qtimetamux", "mlmuxer1");
-
-  // Queues data between pipeline stages.
-  Element q11("queue", "q11");
-
-  // Transforms metadata for downstream processing stages.
-  Element metatransform("qtimetatransform", "metatransform");
-  metatransform.set("module", "roi-palmd");
 
   // Splits decoded frames into display and ML branches.
   Element split2("tee", "split2");
@@ -175,8 +168,6 @@ void create_and_execute_pipeline() {
           .add(stage_01_postprocessing)
           .add_stream_filter("mlf_01", mlf_01)
           .add(mlmuxer1)
-          .add(q11)
-          .add(metatransform)
           .add(split2)
           .add(q4)
           .add(q5)
@@ -201,7 +192,7 @@ void create_and_execute_pipeline() {
           .add_stream_filter("mlf_03", mlf_03)
 
           .link("source", "videostream", "split1")
-          .link("split1", "mlmuxer1", "q11", "metatransform", "split2")
+          .link("split1", "mlmuxer1", "split2")
           .link("split1", "q2", "stage_01_preprocessing", "q3", "stage_01_inferencing", "q1", "stage_01_postprocessing", "mlf_01", "mlmuxer1")
           .link("split2", "mlmuxer2", "q12", "overlay", "display")
           .link("split2", "q5", "stage_02_preprocessing", "q6", "stage_02_inferencing", "split3")

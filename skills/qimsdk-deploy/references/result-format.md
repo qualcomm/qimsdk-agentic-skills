@@ -8,6 +8,9 @@ The card is the canonical response — show it before any other commentary.
 
 | Field | Type | Values |
 |-------|------|--------|
+| `family` | string, optional | `"upstream"` / `"downstream"`; legacy upstream scripts may omit it |
+| `backend` | string, optional | `"ssh-sdk"` / `"adb-yocto"`; legacy upstream scripts may omit it |
+| `support_status` | string, optional | `"supported"` / `"blocked"` / `"unsupported"`; omitted means supported for legacy upstream results |
 | `mode` | string | `"A"`, `"B"`, `"C"`, `"P"`, `"D"`, `"M"` |
 | `artifact` | string | artifact folder name |
 | `build_passed` | bool or `"N/A"` | `true` / `false` / `"N/A"` (Modes A, P — no build step; Mode M with `--so`/`--skip-build`) |
@@ -81,6 +84,18 @@ above. `module_registered` is the one that decides PASS.
 | `dry_run` | bool | `--dry-run`: read-only device checks only, nothing written |
 | `next_step` | string or null | what remains |
 
+For the downstream `adb-yocto` backend, use:
+
+- Mode A: `parse_artifact`, `workspace_preflight`, `device_preflight`,
+  `push_pipeline`, `run_pipeline`, `pull_output`
+- Mode C: `parse_artifact`, `workspace_preflight`, `build`, `deploy`, `run`,
+  `pull_output`
+- Mode P: `parse_artifact`, `workspace_preflight`, `device_preflight`,
+  `push_app`, `run`, `pull_output`
+- Mode D: `parse_artifact`, `workspace_preflight`, `build`, `deploy`, `run`,
+  `pull_output`
+- Mode B: record `support_status="unsupported"`, put the reason in
+  `failure_reason`, and do not start deployment steps.
 
 ## AI Result Card
 
@@ -90,6 +105,7 @@ Show the card first, before any explanation.
 ```
 ┌─ Deploy Result ────────────────────────────────────────────┐
 │ Mode      : <A/B/C/P/D>    Artifact : <artifact name>       │
+│ Family    : <upstream/downstream>  Backend : <backend>       │
 │ Status    : PASS / FAIL                                    │
 ├─ Steps ────────────────────────────────────────────────────┤
 │ ✓ <step_name>   <detail>                                   │
@@ -104,6 +120,7 @@ Show the card first, before any explanation.
 ```
 
 ### Status = PASS when:
+- `support_status` is absent or `"supported"`
 - `build_passed` is `true` or `"N/A"` (Modes A, P)
 - `playing_reached` is `true`
 - `error_lines` is empty

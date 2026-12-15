@@ -10,7 +10,7 @@
  * Description:
  * The application takes video stream from camera/file/rtsp and preview
  * it on first half of wayland, other half displays overlayed AI Model output
- * using Midasv2 TensorFlow Lite or SNPE DLC or QNN Model.
+ * using Midasv2 TensorFlow Lite or SNPE DLC or QNN or QAIRT Model.
  *
  * Pipeline for Gstreamer Monodepth using camera source below:-
  *
@@ -34,7 +34,7 @@
  *                  -> qtivcomposer (COMPOSITION) -> fpsdisplaysink (Display)
  *
  *     Pre process: qtimlvconverter
- *     ML Framework: qtimlsnpe/qtimltflite/qtimlqnn
+ *     ML Framework: qtimlsnpe/qtimltflite/qtimlqnn/qtimlqairt
  *     Post process: qtimlvsegmentation -> segmentation_filter
  */
 
@@ -54,6 +54,7 @@
 #define DEFAULT_SNPE_MONODEPTH_MODEL "midasv2.dlc"
 #define DEFAULT_TFLITE_MONODEPTH_MODEL "midas_quantized.tflite"
 #define DEFAULT_QNN_MONODEPTH_MODEL "midas_quantized.bin"
+#define DEFAULT_QAIRT_MONODEPTH_MODEL "midasv2.dlc"
 #define DEFAULT_MONODEPTH_LABELS "monodepth.json"
 
 /**
@@ -249,7 +250,7 @@ on_pad_added (GstElement * element, GstPad * pad, gpointer data)
 static gboolean
 create_pipe (GstAppContext * appctx, GstAppOptions * options)
 {
-  GstElement *qtiqmmfsrc = NULL, *qmmfsrc_caps_preview = NULL;
+  GstElement *qticamsrc = NULL, *qmmfsrc_caps_preview = NULL;
   GstElement *qmmfsrc_caps_monodepth = NULL, *qtivcomposer = NULL;
   GstElement *queue[QUEUE_COUNT], *tee = NULL;
   GstElement *qtimlvconverter = NULL, *qtimlelement = NULL;
@@ -259,7 +260,7 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
   GstElement *v4l2h264dec_caps = NULL;
   GstElement *fpsdisplaysink = NULL, *waylandsink = NULL;
   GstCaps *pad_filter = NULL , *filtercaps = NULL;
-  GstPad *qtiqmmfsrc_type = NULL;
+  GstPad *qticamsrc_type = NULL;
   GstStructure *delegate_options = NULL;
   GstVideoRectangle coordinates[STREAM_COUNT];
   gboolean ret = FALSE;
@@ -350,10 +351,10 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
       goto error_clean_elements;
     }
   } else if (options->use_camera) {
-    // Create qtiqmmfsrc plugin for camera stream
-    qtiqmmfsrc = gst_element_factory_make ("qtiqmmfsrc", "qtiqmmfsrc");
-    if (!qtiqmmfsrc) {
-      g_printerr ("Failed to create qtiqmmfsrc\n");
+    // Create qticamsrc plugin for camera stream
+    qticamsrc = gst_element_factory_make ("qticamsrc", "qticamsrc");
+    if (!qticamsrc) {
+      g_printerr ("Failed to create qticamsrc\n");
       goto error_clean_elements;
     }
 
@@ -416,6 +417,8 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
     qtimlelement = gst_element_factory_make ("qtimlsnpe", "qtimlsnpe");
   } else if (options->model_type == GST_MODEL_TYPE_QNN) {
     qtimlelement = gst_element_factory_make ("qtimlqnn", "qtimlqnn");
+  } else if (options->model_type == GST_MODEL_TYPE_QAIRT) {
+    qtimlelement = gst_element_factory_make ("qtimlqairt", "qtimlqairt");
   } else {
     qtimlelement = gst_element_factory_make ("qtimltflite", "qtimltflite");
   }
@@ -485,7 +488,7 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
     gst_caps_unref (filtercaps);
   } else if (options->use_camera) {
     // 2.3 Set user provided Camera ID
-    g_object_set (G_OBJECT (qtiqmmfsrc), "camera", options->camera_type, NULL);
+    g_object_set (G_OBJECT (qticamsrc), "camera", options->camera_type, NULL);
     // 2.4 Set the capabilities of camera plugin output
     if (options->camera_type == GST_CAMERA_TYPE_PRIMARY) {
       // 2.4 Set the capabilities of primary and secondary camera preview
@@ -569,6 +572,21 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
     g_print ("Using DSP Delegate\n");
     g_object_set (G_OBJECT (qtimlelement), "model", options->model_path,
         "backend", "/usr/lib/libQnnHtp.so", NULL);
+  } else if (options->model_type == GST_MODEL_TYPE_QAIRT) {
+    g_object_set (G_OBJECT (qtimlelement), "model", options->model_path, NULL);
+    if (options->use_cpu) {
+      g_print ("Using CPU Delegate\n");
+      g_object_set (G_OBJECT (qtimlelement), "backend",
+          GST_SAMPLE_APPS_QAIRT_BACKEND_CPU, NULL);
+    } else if (options->use_gpu) {
+      g_print ("Using GPU Delegate\n");
+      g_object_set (G_OBJECT (qtimlelement), "backend",
+          GST_SAMPLE_APPS_QAIRT_BACKEND_GPU, NULL);
+    } else {
+      g_print ("Using HTP Delegate\n");
+      g_object_set (G_OBJECT (qtimlelement), "backend",
+          GST_SAMPLE_APPS_QAIRT_BACKEND_HTP, NULL);
+    }
   } else {
     g_printerr ("Invalid Model Type\n");
     goto error_clean_elements;
@@ -612,7 +630,7 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
     gst_bin_add_many (GST_BIN (appctx->pipeline), rtspsrc, rtph264depay,
         h264parse, v4l2h264dec, v4l2h264dec_caps, NULL);
   } else if (options->use_camera) {
-    gst_bin_add_many (GST_BIN (appctx->pipeline), qtiqmmfsrc,
+    gst_bin_add_many (GST_BIN (appctx->pipeline), qticamsrc,
         qmmfsrc_caps_monodepth, qmmfsrc_caps_preview, NULL);
   } else {
     g_printerr ("Incorrect input source type\n");
@@ -701,7 +719,7 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
 
   } else {
     // Linking Monodepth Pipeline using Camera Source
-    ret = gst_element_link_many (qtiqmmfsrc, qmmfsrc_caps_preview, queue[0],
+    ret = gst_element_link_many (qticamsrc, qmmfsrc_caps_preview, queue[0],
         tee, NULL);
     if (!ret) {
       g_printerr ("Pipeline elements cannot be linked for qmmfsource->tee\n");
@@ -721,7 +739,7 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
       goto error_clean_pipeline;
     }
 
-    ret = gst_element_link_many (qtiqmmfsrc, qmmfsrc_caps_monodepth, queue[3],
+    ret = gst_element_link_many (qticamsrc, qmmfsrc_caps_monodepth, queue[3],
         qtimlvconverter, queue[4], qtimlelement, queue[5], qtimlvsegmentation,
         segmentation_filter, queue[6], qtivcomposer, NULL);
     if (!ret) {
@@ -731,18 +749,18 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
   }
 
   if (options->use_camera) {
-    // Setting Up qtiqmmfsrc streamtype property
-    qtiqmmfsrc_type = gst_element_get_static_pad (qtiqmmfsrc, "video_0");
-    if (!qtiqmmfsrc_type) {
-      g_printerr ("video_0 of qtiqmmfsrc couldn't be retrieved\n");
+    // Setting Up qticamsrc streamtype property
+    qticamsrc_type = gst_element_get_static_pad (qticamsrc, "video_0");
+    if (!qticamsrc_type) {
+      g_printerr ("video_0 of qticamsrc couldn't be retrieved\n");
       goto error_clean_pipeline;
     }
 
     g_value_init (&video_type, G_TYPE_INT);
     g_value_set_int (&video_type, GST_SOURCE_STREAM_TYPE_PREVIEW);
-    g_object_set_property (G_OBJECT (qtiqmmfsrc_type), "type", &video_type);
+    g_object_set_property (G_OBJECT (qticamsrc_type), "type", &video_type);
     g_value_unset (&video_type);
-    gst_object_unref (qtiqmmfsrc_type);
+    gst_object_unref (qticamsrc_type);
   }
 
   if (options->use_file) {
@@ -792,7 +810,7 @@ error_clean_pipeline:
   return FALSE;
 
 error_clean_elements:
-  cleanup_gst (&qtiqmmfsrc, &qmmfsrc_caps_preview, &qmmfsrc_caps_monodepth,
+  cleanup_gst (&qticamsrc, &qmmfsrc_caps_preview, &qmmfsrc_caps_monodepth,
       &qtivcomposer, &qtdemux, &tee, &h264parse, &v4l2h264dec, &v4l2h264dec_caps,
       &rtph264depay, &qtimlvconverter, &qtimlelement, &qtimlvsegmentation,
       &segmentation_filter, &fpsdisplaysink, &waylandsink, &filesrc,
@@ -878,9 +896,11 @@ parse_json (gchar * config_file, GstAppOptions * options)
       options->model_type = GST_MODEL_TYPE_TFLITE;
     else if (g_strcmp0 (framework, "qnn") == 0)
       options->model_type = GST_MODEL_TYPE_QNN;
+    else if (g_strcmp0 (framework, "qairt") == 0)
+      options->model_type = GST_MODEL_TYPE_QAIRT;
     else {
       gst_printerr ("ml-framework can only be one of "
-          "\"snpe\", \"tflite\" or \"qnn\"\n");
+          "\"snpe\", \"tflite\", \"qnn\" or \"qairt\"\n");
       g_object_unref (parser);
       return -1;
     }
@@ -955,7 +975,7 @@ main (gint argc, gchar * argv[])
   GstAppOptions options = {};
   const gchar *home_dir = NULL;
   const gchar *model_filename = NULL;
-
+  
   // Set default value
   home_dir = g_getenv ("HOME");
   options.artifacts_dir = NULL;
@@ -1006,8 +1026,8 @@ main (gint argc, gchar * argv[])
       "      Use this parameter to provide the rtsp input.\n"
       "      Input should be provided as rtsp://<ip>:<port>/<stream>,\n"
       "      eg: rtsp://192.168.1.110:8554/live.mkv\n"
-      "  ml-framework: \"snpe\" or \"tflite\" or \"qnn\"\n"
-      "      Execute Model in SNPE DLC or TFlite or QNN format\n"
+      "  ml-framework: \"snpe\", \"tflite\", \"qnn\" or \"qairt\"\n"
+      "      Execute Model in SNPE DLC, TFlite, QNN or QAIRT DLC format\n"
       "      Default model format: SNPE DLC\n"
       "  model: \"/PATH\"\n"
       "      Path to the model file.\n"
@@ -1017,6 +1037,8 @@ main (gint argc, gchar * argv[])
              DEFAULT_TFLITE_MONODEPTH_MODEL"\n"
       "      Default model file for QNN Model: "
              DEFAULT_QNN_MONODEPTH_MODEL"\n"
+      "      Default model file for QAIRT Model: "
+             DEFAULT_QAIRT_MONODEPTH_MODEL"\n"
       "      The model files should be placed in:\n"
       "        $HOME/Downloads/qimsdk_samples/models\n"
       "      Alternatively, provide an absolute file path.\n"
@@ -1152,13 +1174,15 @@ main (gint argc, gchar * argv[])
   }
 
   if (options.model_type < GST_MODEL_TYPE_SNPE ||
-      options.model_type > GST_MODEL_TYPE_QNN) {
+      options.model_type > GST_MODEL_TYPE_QAIRT) {
     g_printerr ("Invalid ml-framework option selected\n"
         "Available options:\n"
         "    SNPE: %d\n"
         "    TFLite: %d\n"
-        "    QNN: %d\n",
-        GST_MODEL_TYPE_SNPE, GST_MODEL_TYPE_TFLITE, GST_MODEL_TYPE_QNN);
+        "    QNN: %d\n"
+        "    QAIRT: %d\n",
+        GST_MODEL_TYPE_SNPE, GST_MODEL_TYPE_TFLITE, GST_MODEL_TYPE_QNN,
+        GST_MODEL_TYPE_QAIRT);
     gst_app_context_free (&appctx, &options, config_file);
     return -EINVAL;
   }
@@ -1189,6 +1213,8 @@ main (gint argc, gchar * argv[])
       model_filename = DEFAULT_SNPE_MONODEPTH_MODEL;
     } else if (options.model_type == GST_MODEL_TYPE_QNN) {
       model_filename = DEFAULT_QNN_MONODEPTH_MODEL;
+    } else if (options.model_type == GST_MODEL_TYPE_QAIRT) {
+      model_filename = DEFAULT_QAIRT_MONODEPTH_MODEL;
     } else {
       model_filename = DEFAULT_TFLITE_MONODEPTH_MODEL;
     }

@@ -10,14 +10,14 @@
  * Description:
  * The application takes live video stream from camera/file/rtsp/USB Camera and gives
  * same to Classification TensorFlow Lite or SNPE DLC Model or ONNX Model or QNN
- * Model for classifying objects and display preview with overlayed AI Model
+ * or QAIRT Model for classifying objects and display preview with overlayed AI Model
  * output/classification labels.
  *
- * For overlay builds, the camera source element used is qtiqmmfsrc.
+ * For overlay builds, the camera source element used is qticamsrc.
  * In non-overlay builds, libcamerasrc is used instead.
  *
- * Pipeline for Gstreamer with qtiqmmfsrc:
- * qtiqmmfsrc -> | qmmfsrc_caps (Preview)    -> qtivcomposer
+ * Pipeline for Gstreamer with qticamsrc:
+ * qticamsrc -> | qmmfsrc_caps (Preview)    -> qtivcomposer
  *               | qmmfsrc_caps (Inference)  -> Pre-process -> Inference
  *                 ->  Post-process          -> qtivcomposer
  *
@@ -43,7 +43,7 @@
  *
  *     qtivcomposer (COMPOSITION) -> fpsdisplaysink (Display)
  *     Pre process: qtimlvconverter
- *     ML Framework: qtimlsnpe/qtimltflite/qtimlqnn/qtimlonnx
+ *     ML Framework: qtimlsnpe/qtimltflite/qtimlqnn/qtimlonnx/qtimlqairt
  *     Post process: qtimlvclassification -> classification_filter
  */
 
@@ -66,6 +66,7 @@
     "inception_v3_quantized.tflite"
 #define DEFAULT_QNN_CLASSIFICATION_MODEL "inception_v3_quantized.bin"
 #define DEFAULT_ONNX_CLASSIFICATION_MODEL "inceptionv3.onnx"
+#define DEFAULT_QAIRT_CLASSIFICATION_MODEL "inceptionv3.dlc"
 #define DEFAULT_CLASSIFICATION_LABELS "classification.json"
 
 /**
@@ -151,7 +152,7 @@ typedef struct {
 */
 static GstVideoRectangle position_data[2] = {
   {0, 0, 1920, 1080},
-  {30, 30, 480, 360}
+  {30, 30, 540, 72}
 };
 
 /**
@@ -351,7 +352,6 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
   GstCaps *pad_filter = NULL, *filtercaps = NULL;
   GstPad *vcomposer_sink[2];
   GstStructure *delegate_options = NULL;
-  GstPad *qtiqmmfsrc_type = NULL;
   gboolean ret = FALSE;
   gboolean is_v66 = FALSE;
   char * delegate_str = NULL;
@@ -367,7 +367,6 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
   gint libcamera_height = LIBCAMERA_OUTPUT_HEIGHT;
   gint framerate = DEFAULT_CAMERA_FRAME_RATE;
   gint module_id;
-  GValue video_type = G_VALUE_INIT;
 
   is_v66 = is_v66_arch ();
 
@@ -437,7 +436,7 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
       goto error_clean_elements;
     }
   } else if (options->use_camera) {
-    // Create qtiqmmfsrc plugin for camera stream, if qtiqmmfsrc is available
+    // Create qticamsrc plugin for camera stream, if qticamsrc is available
     // Otherwise create libcamerasrc plugin for camera stream
     camera_source =
       create_camera_source_bin ("camera_source");
@@ -546,6 +545,8 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
     qtimlelement = gst_element_factory_make ("qtimlqnn", "qtimlqnn");
   } else if (options->model_type == GST_MODEL_TYPE_ONNX) {
     qtimlelement = gst_element_factory_make ("qtimlonnx", "qtimlelement");
+  } else if (options->model_type == GST_MODEL_TYPE_QAIRT) {
+    qtimlelement = gst_element_factory_make ("qtimlqairt", "qtimlqairt");
   } else {
     g_printerr ("Invalid Model Type\n");
     goto error_clean_elements;
@@ -660,7 +661,7 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
 
   } else if (options->use_camera) {
     if (options->is_camx_available) {
-      g_print("Using qtiqmmfsrc\n");
+      g_print("Using qticamsrc\n");
 
       // 2.3 Set user provided Camera ID
       g_object_set (G_OBJECT (camera_source), "camera", options->camera_type, NULL);
@@ -668,13 +669,13 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
       // 2.4 Set the capabilities of camera plugin output
       if (options->camera_type == GST_CAMERA_TYPE_PRIMARY) {
         filtercaps = gst_caps_new_simple ("video/x-raw",
-          "format", G_TYPE_STRING, "NV12_Q08C",
+          "format", G_TYPE_STRING, "NV12",
           "width", G_TYPE_INT, primary_camera_width,
           "height", G_TYPE_INT, primary_camera_height,
           "framerate", GST_TYPE_FRACTION, framerate, 1, NULL);
       } else {
         filtercaps = gst_caps_new_simple ("video/x-raw",
-          "format", G_TYPE_STRING, "NV12_Q08C",
+          "format", G_TYPE_STRING, "NV12",
           "width", G_TYPE_INT, secondary_camera_width,
           "height", G_TYPE_INT, secondary_camera_height,
           "framerate", GST_TYPE_FRACTION, framerate, 1, NULL);
@@ -802,6 +803,21 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
     g_print ("Using DSP Delegate\n");
     g_object_set (G_OBJECT (qtimlelement), "model", options->model_path,
         "backend", "/usr/lib/libQnnHtp.so", NULL);
+  } else if (options->model_type == GST_MODEL_TYPE_QAIRT) {
+    g_object_set (G_OBJECT (qtimlelement), "model", options->model_path, NULL);
+    if (options->use_cpu) {
+      g_print ("Using CPU Delegate\n");
+      g_object_set (G_OBJECT (qtimlelement), "backend",
+          GST_SAMPLE_APPS_QAIRT_BACKEND_CPU, NULL);
+    } else if (options->use_gpu) {
+      g_print ("Using GPU Delegate\n");
+      g_object_set (G_OBJECT (qtimlelement), "backend",
+          GST_SAMPLE_APPS_QAIRT_BACKEND_GPU, NULL);
+    } else {
+      g_print ("Using HTP Delegate\n");
+      g_object_set (G_OBJECT (qtimlelement), "backend",
+          GST_SAMPLE_APPS_QAIRT_BACKEND_HTP, NULL);
+    }
   } else if (options->model_type == GST_MODEL_TYPE_ONNX) {
     GstMLOnnxExecutionProvider onnx_delegate = GST_ML_ONNX_EXECUTION_PROVIDER_QNN;
     g_object_set (G_OBJECT (qtimlelement), "execution-provider",
@@ -867,9 +883,7 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
 
   // 2.9 Set the properties of pad_filter for negotiation with qtivcomposer
   pad_filter = gst_caps_new_simple ("video/x-raw",
-      "format", G_TYPE_STRING, "RGBA",
-      "width", G_TYPE_INT, 640,
-      "height", G_TYPE_INT, 360, NULL);
+      "format", G_TYPE_STRING, "RGBA", NULL);
 
   g_object_set (G_OBJECT (classification_filter), "caps", pad_filter, NULL);
   gst_caps_unref (pad_filter);
@@ -1066,20 +1080,6 @@ create_pipe (GstAppContext * appctx, GstAppOptions * options)
     g_signal_connect (rtspsrc, "pad-added", G_CALLBACK (on_pad_added), queue[0]);
   }
 
-  if (options->use_camera && options->is_camx_available) {
-    qtiqmmfsrc_type = gst_element_get_static_pad (camera_source, "video_0");
-    if (!qtiqmmfsrc_type) {
-      g_printerr ("video_0 of qtiqmmfsrc couldn't be retrieved\n");
-      goto error_clean_pipeline;
-    }
-
-    g_value_init (&video_type, G_TYPE_INT);
-    g_value_set_int (&video_type, GST_SOURCE_STREAM_TYPE_PREVIEW);
-    g_object_set_property (G_OBJECT (qtiqmmfsrc_type), "type", &video_type);
-    g_value_unset (&video_type);
-    gst_object_unref (qtiqmmfsrc_type);
-  }
-
   // Set overlay window size for Classification to display text labels
   vcomposer_sink[0] = gst_element_get_static_pad (qtivcomposer, "sink_0");
   if (vcomposer_sink[0] == NULL) {
@@ -1231,9 +1231,11 @@ parse_json (gchar * config_file, GstAppOptions * options)
       options->model_type = GST_MODEL_TYPE_QNN;
     else if (g_strcmp0 (framework, "onnx") == 0) {
       options->model_type = GST_MODEL_TYPE_ONNX;
+    } else if (g_strcmp0 (framework, "qairt") == 0) {
+      options->model_type = GST_MODEL_TYPE_QAIRT;
     } else {
       gst_printerr ("ml-framework can only be one of "
-          "\"snpe\", \"tflite\", \"onnx\" or \"qnn\"\n");
+          "\"snpe\", \"tflite\", \"onnx\", \"qnn\" or \"qairt\"\n");
       g_object_unref (parser);
       return -1;
     }
@@ -1443,7 +1445,7 @@ main (gint argc, gchar * argv[])
     );
   } else {
     snprintf (camera_description, sizeof (camera_description),
-        "NOTE: libcamera is used by default as qtiqmmfsrc is not available.\n"
+        "NOTE: libcamera is used by default as qticamsrc is not available.\n"
     );
   }
 
@@ -1463,8 +1465,8 @@ main (gint argc, gchar * argv[])
       "      eg: rtsp://192.168.1.110:8554/live.mkv\n"
       "  enable-usb-camera: Use this Parameter to enable-usb-camera\n"
       "      It can take TRUE or FALSE as input\n"
-      "  ml-framework: \"snpe\" or \"tflite\" or \"onnx\" or \"qnn\"\n"
-      "      Execute Model in SNPE DLC or ONNX or TFlite or QNN format\n"
+      "  ml-framework: \"snpe\", \"tflite\", \"onnx\", \"qnn\" or \"qairt\"\n"
+      "      Execute Model in SNPE DLC, ONNX, TFLite, QNN or QAIRT format\n"
       "      Default model format: SNPE DLC\n"
       "  model: \"/PATH\"\n"
       "      Path to the model file.\n"
@@ -1476,6 +1478,8 @@ main (gint argc, gchar * argv[])
              DEFAULT_QNN_CLASSIFICATION_MODEL"\n"
       "      Default model file for ONNX Model: "
              DEFAULT_ONNX_CLASSIFICATION_MODEL"\n"
+      "      Default model file for QAIRT Model: "
+             DEFAULT_QAIRT_CLASSIFICATION_MODEL"\n"
       "      The model files should be placed in:\n"
       "        $HOME/Downloads/qimsdk_samples/models\n"
       "      Alternatively, provide an absolute file path.\n"
@@ -1577,7 +1581,7 @@ main (gint argc, gchar * argv[])
 
   // Check for input source
   if (options.is_camx_available) {
-    g_print ("TARGET Can support file source, RTSP source and qtiqmmfsrc\n");
+    g_print ("TARGET Can support file source, RTSP source and qticamsrc\n");
   } else {
     g_print ("TARGET Can support file source, RTSP source and libcamerasrc\n");
   }
@@ -1594,7 +1598,7 @@ main (gint argc, gchar * argv[])
   if (! (options.use_file || (options.camera_type != GST_CAMERA_TYPE_NONE) ||
       options.use_rtsp || options.use_usb == TRUE)) {
     options.use_camera = TRUE;
-    // For qtiqmmfsrc, default to PRIMARY camera when camera ID is not mentioned
+    // For qticamsrc, default to PRIMARY camera when camera ID is not mentioned
     if (options.is_camx_available) {
       options.camera_type = GST_CAMERA_TYPE_PRIMARY;
       g_print ("Using PRIMARY camera by default, Not valid camera id selected\n");
@@ -1604,7 +1608,7 @@ main (gint argc, gchar * argv[])
   }
 
   // Checking camera id passed by user.
-  // This is only applicable when qtiqmmfsrc is available
+  // This is only applicable when qticamsrc is available
   if (options.is_camx_available) {
     if (options.camera_type < GST_CAMERA_TYPE_NONE ||
         options.camera_type > GST_CAMERA_TYPE_SECONDARY) {
@@ -1642,15 +1646,16 @@ main (gint argc, gchar * argv[])
   }
 
   if (options.model_type < GST_MODEL_TYPE_SNPE ||
-      options.model_type > GST_MODEL_TYPE_ONNX) {
+      options.model_type > GST_MODEL_TYPE_QAIRT) {
     g_printerr ("Invalid ml-framework option selected\n"
         "Available options:\n"
         "    SNPE: %d\n"
         "    TFLite: %d\n"
         "    QNN: %d\n"
-        "    ONNX: %d\n",
+        "    ONNX: %d\n"
+        "    QAIRT: %d\n",
         GST_MODEL_TYPE_SNPE, GST_MODEL_TYPE_TFLITE, GST_MODEL_TYPE_QNN,
-        GST_MODEL_TYPE_ONNX);
+        GST_MODEL_TYPE_ONNX, GST_MODEL_TYPE_QAIRT);
     gst_app_context_free (&appctx, &options, config_file);
     return -EINVAL;
   }
@@ -1692,6 +1697,8 @@ main (gint argc, gchar * argv[])
       model_filename = DEFAULT_QNN_CLASSIFICATION_MODEL;
     } else if (options.model_type == GST_MODEL_TYPE_ONNX) {
       model_filename = DEFAULT_ONNX_CLASSIFICATION_MODEL;
+    } else if (options.model_type == GST_MODEL_TYPE_QAIRT) {
+      model_filename = DEFAULT_QAIRT_CLASSIFICATION_MODEL;
     } else {
       model_filename = DEFAULT_TFLITE_CLASSIFICATION_MODEL;
     }

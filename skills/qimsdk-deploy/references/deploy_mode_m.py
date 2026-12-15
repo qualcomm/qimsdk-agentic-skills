@@ -68,8 +68,39 @@ import warnings
 
 # Force UTF-8 stdout/stderr on Windows (cp1252 default rejects box-drawing chars).
 if sys.platform == 'win32' and __name__ == '__main__':
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
+    # Reconfigure in place rather than wrapping .buffer in a NEW TextIOWrapper —
+    # the latter orphans the original stream, whose buffer is closed at interpreter
+    # shutdown, raising 'I/O operation on closed file' / 'lost sys.stderr' (seen when
+    # a test imports this module).
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding='utf-8', errors='replace')
+        except (AttributeError, ValueError):
+            pass
+
+
+def _ensure_paramiko():
+    """Self-heal into the dedicated venv preflight_check.py's install_requirements()
+    creates when pip refuses a system-wide install (externally-managed-environment,
+    PEP 668) -- so running this script standalone doesn't need a manual venv."""
+    try:
+        import paramiko  # noqa: F401
+        return
+    except ImportError:
+        pass
+    venv_py = pathlib.Path.home() / '.cache' / 'qimsdk-deploy' / '.venv' / (
+        'Scripts/python.exe' if sys.platform == 'win32' else 'bin/python3')
+    if venv_py.exists() and os.environ.get('_QIMSDK_DEPLOY_VENV_RETRY') != '1':
+        os.environ['_QIMSDK_DEPLOY_VENV_RETRY'] = '1'
+        os.execv(str(venv_py), [str(venv_py)] + sys.argv)
+    raise RuntimeError(
+        'paramiko not installed. Run preflight_check.py first (it self-heals into '
+        'a dedicated venv on externally-managed-environment systems), or: '
+        'pip install paramiko'
+    )
+
+
+_ensure_paramiko()
 
 # Ensure workspace_setup_m (same directory) is importable
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))

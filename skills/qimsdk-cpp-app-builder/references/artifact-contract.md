@@ -185,7 +185,7 @@ Then review contextually:
 Use this baseline unless user asks otherwise:
 
 ```cmake
-cmake_minimum_required(VERSION 3.8.2)
+cmake_minimum_required(VERSION 3.16)
 
 set(TEST_TARGET qimsdk-cpp-<appname>)
 
@@ -210,7 +210,7 @@ Avoid mandatory `find_package(PkgConfig REQUIRED)` and `pkg_check_modules(...)` 
 
 ## CMake Sanity Checks
 
-- Keep `cmake_minimum_required(VERSION 3.8.2)` as the first line — required for a successful build.
+- Keep `cmake_minimum_required(VERSION 3.16)` as the **first line** — required for a successful build. CMake 4.0+ errors if no minimum is declared, and warns if it is below 3.10, so this line must always be present and ≥ 3.16.
 - Keep `main.cc` listed in `add_executable(${TEST_TARGET} ...)`.
 - Keep `qimsdk-app-builder` in `target_link_libraries(${TEST_TARGET} PRIVATE ...)`.
 - Ensure `${QIMSDK_BINDIR}` is defined by the parent build; if not, document it in `README.md` as a build prerequisite.
@@ -221,7 +221,7 @@ Avoid mandatory `find_package(PkgConfig REQUIRED)` and `pkg_check_modules(...)` 
 Use the following template when building outside the SDK's own tree against an installed SDK (e.g. when `${QIMSDK_BINDIR}` is not set by a parent build system, or when the user asks for a self-contained standalone CMakeLists.txt). The SDK's own examples link a single target, `qimsdk-app-builder`, and never link GStreamer or QTI ML/video-base libraries directly — those are private/transitive to `qimsdk-app-builder`:
 
 ```cmake
-cmake_minimum_required(VERSION 3.8.2)
+cmake_minimum_required(VERSION 3.16)
 project(my_qimsdk_app LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
