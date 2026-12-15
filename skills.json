@@ -4,7 +4,7 @@
     {
       "name": "qimsdk-gstreamer-app-builder",
       "displayName": "QIM SDK GStreamer App Builder",
-      "description": "Build, debug, and package QIM SDK GStreamer pipelines and C applications with self-contained upstream QLI and downstream LE/Yocto guidance. Downstream builds require existing project and target evidence.",
+      "description": "Build, debug, and package QIM SDK GStreamer pipelines and C applications with self-contained upstream QLI guidance.",
       "category": "devtools",
       "useCases": [
         "Build a QIM SDK GStreamer C application with AI inference and postprocessing",
@@ -19,11 +19,7 @@
         "Build an RTSP-to-RTSP YOLOv8 pipeline streaming annotated video and detection metadata",
         "Build a gst-launch-1.0 SNPE DSP object-detection pipeline from MP4 to Wayland display",
         "Build a gst-launch-1.0 QNN HTP object-detection pipeline from camera to Wayland display",
-        "Bridge camera frames between GStreamer C pipelines using AppSrc and AppSink",
-        "Build a downstream LE native C Codec2 H.264 MP4 recording app",
-        "Build a downstream LE recording plus hardware transform and Appsink app",
-        "Build a downstream LE recording plus on-demand JPEG capture app",
-        "Build a downstream LE interval burst app with worker, formats and cancellation"
+        "Bridge camera frames between GStreamer C pipelines using AppSrc and AppSink"
       ],
       "owner": "qimsdk",
       "tags": [
@@ -83,7 +79,7 @@
     {
       "name": "qimsdk-cpp-app-builder",
       "displayName": "QIM SDK C++ App Builder",
-      "description": "Build QIM SDK C++ AI and multimedia applications using documented APIs and self-contained platform guidance. Downstream LE/Yocto generation requires verified target SDK capabilities.",
+      "description": "Build QIM SDK C++ AI and multimedia applications using documented APIs and self-contained platform guidance.",
       "category": "devtools",
       "useCases": [
         "Build a QIM SDK C++ AI pipeline with inference and postprocessing",
@@ -157,7 +153,7 @@
     {
       "name": "qimsdk-python-app-builder",
       "displayName": "QIM SDK Python App Builder",
-      "description": "Build QIM SDK Python AI and multimedia applications with self-contained platform guidance. Downstream LE/Yocto generation requires a verified target qimsdk package and API.",
+      "description": "Build QIM SDK Python AI and multimedia applications with self-contained platform guidance.",
       "category": "devtools",
       "useCases": [
         "Build a QIM SDK Python AI pipeline with inference and postprocessing",
@@ -231,15 +227,14 @@
     {
       "name": "qimsdk-debug",
       "displayName": "QIM SDK Debug",
-      "description": "Triage and analyze QIM SDK GStreamer application and plugin issues from command output, GStreamer logs, and device logs with self-contained upstream QLI and downstream LE/Yocto diagnostic guidance. Downstream source-level conclusions require existing project and target evidence.",
+      "description": "Triage and analyze QIM SDK GStreamer application and plugin issues from command output, GStreamer logs, and device logs with self-contained upstream QLI diagnostic guidance.",
       "category": "devtools",
       "useCases": [
         "Debug a QIM SDK GStreamer application or plugin failure from logs and command output",
         "Triage a failing gst-launch pipeline using GST_DEBUG output and device logs",
         "Analyze GStreamer errors and correlate them with adb logcat and dmesg evidence",
         "Route a QIM SDK plugin failure to the relevant element, subsystem, and evidence source",
-        "Identify the earliest failing log line and separate it from cascading errors",
-        "Diagnose a downstream LE/Yocto GStreamer QTI plugin issue from workspace evidence"
+        "Identify the earliest failing log line and separate it from cascading errors"
       ],
       "owner": "qimsdk",
       "tags": [
