@@ -67,7 +67,7 @@ Any filter referenced in `pipeline.link(...)` must use the same name string pass
 - `qti::VideoFilter` — `.format(string|Format)`, `.resolution(w, h)`, `.framerate(num[, den])` or `.framerate(float)`, `.colorimetry(string)`, `.range(string)`, `.interlace(string)`, `.pixel_aspect_ratio(num[, den])`, `.add(expr)`
 - `qti::ImageFilter` — `.format`, `.resolution`, `.framerate`, `.add` (JPEG/still-capture caps)
 - `qti::H264Filter` — `.resolution`, `.framerate`, `.profile`, `.level`, `.stream_format`, `.alignment`, `.codec_data`, `.set(key, val)`, `.add`
-- `qti::TensorFilter` — `Type` enum (`UINT8, UINT16, UINT32, INT8, INT16, INT32, FLOAT16, FLOAT32`); `.type(string|Type)`; `.dimensions(UInts...)` variadic, or `.dimensions(vector<int>)` / `.dimensions(vector<vector<int>>)` for multi-tensor
+- `qti::TensorFilter` — `Type` enum (`UINT8, UINT16, UINT32, INT8, INT16, INT32, FLOAT16, FLOAT32`); `.type(string|Type)` sets one type applied to every tensor, or `.type(vector<string|Type>)` sets one type per tensor (mixed-dtype buffers, e.g. one INT32 tensor and one FLOAT32 tensor), matching the order passed to `.dimensions(...)`; `.dimensions(UInts...)` variadic, or `.dimensions(vector<int>)` / `.dimensions(vector<vector<int>>)` for multi-tensor
 - `qti::TextFilter` — `.add(expr)` only; used as the metadata bus into `qtimetamux`
 - `qti::AudioFilter` — `Format`/`Layout` enums; `.format`, `.channels`, `.rate`, `.layout`, `.add`
 - Base constructor (raw caps-string escape hatch): `explicit StreamFilter(const std::string& caps_or_mediatype)` — use when the typed subclasses cannot express the required caps (rare)

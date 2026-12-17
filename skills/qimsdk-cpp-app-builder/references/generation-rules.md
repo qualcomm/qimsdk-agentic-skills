@@ -16,6 +16,7 @@ Ask the user before generating when missing information changes structure:
 - AI stage count is unclear: single-stage, parallel, daisy-chain
 - custom preprocess tensor contract is unclear: input planes, tensor shape, scale/letterbox, color order, normalization, quantization
 - custom postprocess output type is unclear: detections, poses, tensors, segmentation, depth, classification
+- the request builds an AI pipeline around a FLOAT (unquantized) model through the standard `qtimlvconverter` (`engine=gles`) and the model's measured input `value_range` is not already established in the conversation — do not default to `sigma=255`/`mean=0`; say that `qimsdk-model-onboarding` should measure the real `value_range` first (see `plugin-catalog.md`'s `qtimlvconverter` note), or ask the user for it directly if onboarding isn't available
 
 Use placeholders when only runtime values are missing:
 
@@ -135,7 +136,7 @@ When custom preprocess is requested:
 - add TODO comments for source planes, tensor shape, resize/letterbox, channel order, normalization, quantization, and tensor write
 - return `false` in placeholders that do not write a valid tensor
 - add an inline comment near `return false` explaining that once real tensor conversion writes output tensors, the callback must return `true` so the converter emits output downstream
-- do not fabricate image-to-tensor conversion logic
+- do not fabricate image-to-tensor conversion logic — when the exact conversion math isn't already known, derive it via `qimsdk-model-onboarding` (preprocess track) rather than inventing it
 
 When custom postprocess is requested:
 

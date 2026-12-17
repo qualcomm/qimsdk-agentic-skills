@@ -37,9 +37,6 @@ What this script does NOT do:
 """
 
 import argparse
-import base64
-import hashlib
-import io
 import json
 import os
 import pathlib
@@ -47,14 +44,43 @@ import posixpath
 import re
 import shlex
 import sys
-import tempfile
 import time
-import warnings
 
 # Force UTF-8 stdout/stderr on Windows (cp1252 default rejects box-drawing and non-ASCII chars)
 if sys.platform == 'win32':
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
+    # Reconfigure in place rather than wrapping .buffer in a NEW TextIOWrapper —
+    # the latter orphans the original stream, whose buffer is closed at interpreter
+    # shutdown, raising 'I/O operation on closed file' / 'lost sys.stderr' (seen when
+    # a test imports this module).
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding='utf-8', errors='replace')
+        except (AttributeError, ValueError):
+            pass
+
+
+def _ensure_paramiko():
+    """Self-heal into the dedicated venv preflight_check.py's install_requirements()
+    creates when pip refuses a system-wide install (externally-managed-environment,
+    PEP 668) -- so running this script standalone doesn't need a manual venv."""
+    try:
+        import paramiko  # noqa: F401
+        return
+    except ImportError:
+        pass
+    venv_py = pathlib.Path.home() / '.cache' / 'qimsdk-deploy' / '.venv' / (
+        'Scripts/python.exe' if sys.platform == 'win32' else 'bin/python3')
+    if venv_py.exists() and os.environ.get('_QIMSDK_DEPLOY_VENV_RETRY') != '1':
+        os.environ['_QIMSDK_DEPLOY_VENV_RETRY'] = '1'
+        os.execv(str(venv_py), [str(venv_py)] + sys.argv)
+    raise RuntimeError(
+        'paramiko not installed. Run preflight_check.py first (it self-heals into '
+        'a dedicated venv on externally-managed-environment systems), or: '
+        'pip install paramiko'
+    )
+
+
+_ensure_paramiko()
 
 # Ensure workspace_setup_b and workspace_state (same directory) are importable
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -72,248 +98,28 @@ _OUTPUT_MEDIA_DIR        = '/home/ubuntu/Downloads/qimsdk_samples/media/output'
 
 # ── .env loader ───────────────────────────────────────────────────────────────
 
-def _load_dotenv():
-    """Load configs/.env into os.environ. Shell env takes precedence over .env.
+# Shared SSH + log/output helpers (was duplicated per mode — see _ssh_common.py).
+# NOTE: _check_moov_atom now comes from _ssh_common (single-shot gst-discoverer),
+# replacing Mode B's old 15s polling + whole-file-read version — aligns B with
+# every other mode (the D3 fix).
+from _ssh_common import (
+    load_dotenv as _load_dotenv,
+    SSH as _SSH,
+    sudo_run as _sudo_run,
+    check_moov_atom as _check_moov_atom,
+    artifact_output_dir as _artifact_output_dir,
+    write_result as _write_result,
+    human_size as _human_size,
+    step as _step,
+    BENIGN_BASE as _BENIGN,
+)
 
-    Search order for configs/.env:
-      1. Walk up from CWD — user's working directory has priority
-      2. Walk up from script file — fallback for in-repo/installed-skill runs
-    The user's working directory always wins over the skill install location.
-    """
-    cwd = pathlib.Path.cwd()
-    here = pathlib.Path(__file__).resolve().parent
-
-    # Walk CWD first (user directory wins), then script location (in-repo fallback)
-    for start in [cwd, here]:
-        for candidate in [start] + list(start.parents):
-            env_candidate = candidate / "configs" / ".env"
-            if env_candidate.exists():
-                env_file = env_candidate
-                root = candidate
-                break
-        else:
-            continue
-        break
-    else:
-        return cwd  # no .env anywhere
-
-    loaded = []
-    for raw in env_file.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, val = line.partition("=")
-        key, val = key.strip(), val.strip()
-        if key and key not in os.environ:
-            os.environ[key] = val
-            loaded.append(key)
-    if loaded:
-        print(f"  [env]  Loaded from {env_file}: {', '.join(loaded)}", flush=True)
-    return root
 
 REPO_ROOT = _load_dotenv()
 
 
 # ── Benign GStreamer log noise — never counted as real errors ──────────────────
 # These appear in normal healthy runs. Reporting them as errors would be misleading.
-
-_BENIGN = [
-    'MapGbmBufInfoAddress: Mmap failed',
-    'Failed to initialize Wayland EGL display',  # harmless if no display
-    'Failed to initialize X11 EGL display',
-    'SetupXcbConnection: Failed to get xcb connection',
-    'Initialize: Failed to setup xcb connection',
-    'tiling.h WARNING',
-    'concat_opts WARNING',
-    'Internal data stream error',   # normal with mp4mux + gst-launch -e flag at EOS
-    'Got EOS from element',
-    'MESA-LOADER: failed to retrieve device information',
-    'failed to get driver name',
-]
-
-
-# ── SSH session ───────────────────────────────────────────────────────────────
-
-class _SSH:
-    """
-    Minimal Paramiko SSH wrapper for deploy operations.
-    Verifies host key fingerprint on connect.
-    Auth priority: key_path (if set and file exists) → password → fail.
-    All commands are run through run(); all file transfers through push()/pull().
-    """
-
-    def __init__(self, ip, user, host_key_fp, password=None, key_path=None):
-        self.ip          = ip
-        self.user        = user
-        self.password    = password
-        self.key_path    = str(pathlib.Path(key_path).expanduser()) if key_path else None
-        self.host_key_fp = (host_key_fp or '').strip()
-        self._client     = None
-        self._sftp       = None
-
-    def connect(self):
-        try:
-            import paramiko
-            warnings.filterwarnings('ignore', category=UserWarning, module='paramiko')
-        except ImportError:
-            raise RuntimeError('paramiko not installed. Run: pip install paramiko')
-
-        if self._client and self._client.get_transport() and \
-                self._client.get_transport().is_active():
-            return
-
-        use_key = bool(self.key_path and pathlib.Path(self.key_path).exists())
-        if use_key and sys.platform != 'win32':
-            key_stat = pathlib.Path(self.key_path).stat()
-            key_mode = key_stat.st_mode & 0o777
-            if key_mode & 0o077:  # world or group readable/writable
-                raise RuntimeError(
-                    f'SSH key {self.key_path} has insecure permissions {oct(key_mode)}. '
-                    f'Fix with: chmod 600 "{self.key_path}"'
-                )
-        if not use_key and not self.password:
-            raise RuntimeError(
-                'No SSH auth configured — set DEVICE_KEY or DEVICE_PASSWORD in configs/.env\n'
-                '  See ssh-setup.md for setup instructions.'
-            )
-
-        expected_fp = self.host_key_fp
-
-        class _FPPolicy(paramiko.MissingHostKeyPolicy):
-            def missing_host_key(self, client, hostname, key):
-                actual = 'SHA256:' + base64.b64encode(
-                    hashlib.sha256(key.asbytes()).digest()
-                ).rstrip(b'=').decode()
-                if expected_fp and actual != expected_fp:
-                    raise paramiko.SSHException(
-                        f'Host key mismatch for {hostname}: '
-                        f'got {actual}, expected {expected_fp}.'
-                    )
-
-        import paramiko
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(_FPPolicy())
-        try:
-            client.connect(
-                self.ip, username=self.user,
-                key_filename=self.key_path if use_key else None,
-                password=self.password if not use_key else None,
-                timeout=15, banner_timeout=20, auth_timeout=15,
-                allow_agent=False, look_for_keys=False,
-            )
-        except paramiko.AuthenticationException:
-            auth_type = 'key' if use_key else 'password'
-            fallback_hint = (
-                ' Try password auth: set DEVICE_PASSWORD and remove DEVICE_KEY.'
-                if use_key else
-                ' Try key auth: set DEVICE_KEY — see ssh-setup.md.'
-            )
-            raise RuntimeError(
-                f'SSH {auth_type} authentication failed for {self.user}@{self.ip}.{fallback_hint}'
-            )
-        self._client = client
-        self._sftp   = client.open_sftp()
-        auth_label = f'key ({pathlib.Path(self.key_path).name})' if use_key else 'password'
-        print(f'  [ssh]  Connected to {self.user}@{self.ip} ({auth_label})', flush=True)
-
-    def close(self):
-        if self._sftp:
-            try: self._sftp.close()
-            except Exception: pass
-            self._sftp = None
-        if self._client:
-            try: self._client.close()
-            except Exception: pass
-            self._client = None
-
-    def run(self, cmd, timeout=30):
-        """
-        Run a command. Returns (stdout_str, stderr_str, exit_code).
-
-        Uses a recv() polling loop with a wall-clock deadline. This handles
-        long-running commands (e.g. a cmake run) correctly — blocking
-        stdout.read() with a per-read timeout drops output on long runs.
-        """
-        self.connect()
-        stdin, stdout, stderr = self._client.exec_command(cmd)
-        channel = stdout.channel
-
-        deadline = time.time() + timeout
-        chunks = []
-        while True:
-            if channel.recv_ready():
-                data = channel.recv(65536)
-                if data:
-                    chunks.append(data)
-                    continue
-            if channel.closed and not channel.recv_ready():
-                break
-            if time.time() > deadline:
-                channel.close()
-                break
-            time.sleep(0.05)
-
-        out = b''.join(chunks).decode('utf-8', errors='replace').strip()
-
-        err_chunks = []
-        while channel.recv_stderr_ready():
-            data = channel.recv_stderr(65536)
-            if data:
-                err_chunks.append(data)
-        err = b''.join(err_chunks).decode('utf-8', errors='replace').strip()
-
-        rc = channel.recv_exit_status()
-        return out, err, rc
-
-    def push_bytes(self, content_bytes, remote_path):
-        """Push bytes directly to a remote path via SFTP (no temp file needed)."""
-        self.connect()
-        remote_dir = posixpath.dirname(remote_path)
-        if remote_dir:
-            self.run(f"mkdir -p '{remote_dir}'")
-        with self._sftp.open(remote_path, 'wb') as f:
-            f.write(content_bytes)
-
-    def push(self, local_path, remote_path):
-        """Push a local file to device via SFTP."""
-        self.connect()
-        remote_dir = posixpath.dirname(remote_path)
-        if remote_dir:
-            self.run(f"mkdir -p '{remote_dir}'")
-        lp = local_path
-        if sys.platform == 'win32' and not str(lp).startswith('\\\\?\\'):
-            lp = '\\\\?\\' + os.path.abspath(str(lp))
-        self._sftp.put(str(lp), remote_path)
-
-    def pull(self, remote_path, local_path):
-        """Pull a file from device to local via SFTP."""
-        self.connect()
-        local_path = pathlib.Path(local_path)
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-        lp = str(local_path)
-        if sys.platform == 'win32' and not lp.startswith('\\\\?\\'):
-            lp = '\\\\?\\' + os.path.abspath(lp)
-        self._sftp.get(remote_path, lp)
-
-    def pull_to_bytes(self, remote_path):
-        """Pull a remote file and return its content as bytes."""
-        self.connect()
-        buf = io.BytesIO()
-        self._sftp.getfo(remote_path, buf)
-        return buf.getvalue()
-
-    def push_bytes_to(self, content_bytes, remote_path):
-        """Push bytes to remote path (alias for push_bytes with clearer name)."""
-        self.push_bytes(content_bytes, remote_path)
-
-    def file_size(self, remote_path):
-        """Return remote file size in bytes, or 0 if missing/empty/inaccessible."""
-        out, _, _ = self.run(f"stat -c%s '{remote_path}' 2>/dev/null || echo 0")
-        try:
-            return int(out.strip())
-        except ValueError:
-            return 0
-
 
 # ── Artifact metadata parsing ─────────────────────────────────────────────────
 
@@ -473,64 +279,6 @@ def _camera_run_needs_retry(playing, crash_reason, moov_found, has_mp4_output):
 
 # ── Output helpers ────────────────────────────────────────────────────────────
 
-def _artifact_output_dir(deploy_output_dir, artifact_name):
-    d = pathlib.Path(deploy_output_dir) / artifact_name
-    d.mkdir(parents=True, exist_ok=True)
-    return d
-
-
-def _write_result(out_dir, result):
-    """Write result.json. Always called — even on failure."""
-    p = out_dir / 'result.json'
-    p.write_text(json.dumps(result, indent=2), encoding='utf-8')
-    return str(p)
-
-
-def _human_size(n):
-    for unit in ('bytes', 'KB', 'MB', 'GB'):
-        if n < 1024 or unit == 'GB':
-            return f'{n:.1f} {unit}' if unit != 'bytes' else f'{n} bytes'
-        n /= 1024
-
-
-def _check_moov_atom(ssh, output_path, max_wait=15):
-    """
-    Wait up to max_wait seconds for mp4mux to write the moov atom (index) at
-    the end of output_path. Duplicated from deploy_mode_a.py (same reasoning).
-    Returns True once the moov box is found, False if it never appears.
-    """
-    waited = 0
-    while waited <= max_wait:
-        fsize = ssh.file_size(output_path)
-        if fsize > 32:
-            path_b64 = base64.b64encode(output_path.encode()).decode()
-            check_out, _, _ = ssh.run(
-                f"python3 -c \""
-                f"import base64; p=base64.b64decode('{path_b64}').decode(); "
-                f"d=open(p,'rb').read(); "
-                f"print('moov' if b'moov' in d else 'no_moov')"
-                f"\""
-            )
-            if 'moov' in check_out:
-                return True
-        if waited < max_wait:
-            print(f'  [mp4]   moov atom not yet written — waiting ({waited}s/{max_wait}s) ...', flush=True)
-            time.sleep(2)
-            waited += 2
-        else:
-            break
-    return False
-
-
-def _step(result, name, status, detail=None):
-    """Update a step entry in result['steps'] by name."""
-    for s in result['steps']:
-        if s['step'] == name:
-            s['status'] = status
-            s['detail'] = detail
-            return
-
-
 def _print_summary(result):
     ok = (
         result.get('build_passed') is True
@@ -552,34 +300,6 @@ def _print_summary(result):
 
 
 # ── Sudo helper ───────────────────────────────────────────────────────────────
-
-def _sudo_run(ssh, cmd, password, timeout=30):
-    """Run a sudo command safely without exposing the password in ps aux.
-
-    If password provided: uses exec_command with sudo -S and stdin write.
-    If no password (NOPASSWD device): uses ssh.run('sudo bash -c cmd') which
-    has reliable output collection via the battle-tested polling loop.
-    """
-    import shlex as _shlex
-    if not password:
-        return ssh.run(f'sudo bash -c {_shlex.quote(cmd)}', timeout=timeout)
-
-    ssh.connect()
-    stdin, stdout, stderr = ssh._client.exec_command(
-        f'sudo -S bash -c {_shlex.quote(cmd)}', timeout=timeout
-    )
-    stdin.write(password + '\n')
-    stdin.flush()
-    stdin.close()
-    out_bytes = stdout.read()
-    err_bytes = stderr.read()
-    rc = stdout.channel.recv_exit_status()
-    return (
-        out_bytes.decode('utf-8', errors='replace'),
-        err_bytes.decode('utf-8', errors='replace'),
-        rc
-    )
-
 
 # ── Core deploy ───────────────────────────────────────────────────────────────
 # ── Core deploy ───────────────────────────────────────────────────────────────

@@ -597,11 +597,11 @@ Rules:
 
 ### Gesture Recognition Daisy-Chain
 
-Use this named topology when the request asks for palm detection, hand landmark detection, gesture embedding, and gesture classification. Do not approximate it as a generic four-stage daisy-chain and do not create one `qtimetamux` per model stage. The SDK examples and GStreamer app-builder use a gesture-specific graph with two metadata merge points:
+Use this named topology when the request asks for palm detection, hand landmark detection, gesture embedding, and gesture classification. Do not approximate it as a generic four-stage daisy-chain and do not create one `qtimetamux` per model stage. The SDK examples and GStreamer app-builder use a gesture-specific graph with two metadata merge points and no metadata transform between them:
 
 ```text
 camera/decode -> VideoFilter(NV12) -> split1
-split1 video branch -> metamux_1 -> qtimetatransform(module=roi-palmd) -> split2
+split1 video branch -> metamux_1 -> split2
 split1 palm branch -> queue -> qtimlvconverter(image-batch-non-cumulative)
                   -> qtimltflite(hand_detector, delegate=gpu)
                   -> qtimlpostprocess(module=palmd, labels, settings, results=1, bbox-stabilization=True)
@@ -624,8 +624,6 @@ Minimal Python wiring shape:
 ```python
 split1 = Element("tee", "split1")
 metamux1 = Element("qtimetamux", "metamux_1")
-metatransform = Element("qtimetatransform", "roi_transform")
-metatransform.set("module", "roi-palmd")
 split2 = Element("tee", "split2")
 
 stage1_pre = Element("qtimlvconverter", "stage_01_preproc")
@@ -662,7 +660,7 @@ pipeline.link("source", "vf", "split1")
 pipeline.link("split1", "metamux_1")
 pipeline.link("split1", "q_stage1", "stage_01_preproc", "stage_01_inference",
               "stage_01_postproc", "stage1_text", "metamux_1")
-pipeline.link("metamux_1", "roi_transform", "split2")
+pipeline.link("metamux_1", "split2")
 pipeline.link("split2", "metamux_2")
 pipeline.link("split2", "q_stage2", "stage_02_preproc", "stage_02_inference", "split3")
 pipeline.link("split3", "stage_02_1_postproc", "landmark_text", "metamux_2")
@@ -675,7 +673,7 @@ Rules:
 
 - Preserve user-provided source plugin names and model/label/settings paths. If the user says `qticamsrc`, use `qticamsrc`; do not rewrite it to `qtiqmmfsrc`.
 - Use exactly two `qtimetamux` merge points: one after palm detection and one for final hand landmarks plus gesture labels.
-- Place `qtimetatransform module="roi-palmd"` on the main stream after `metamux_1`, before `split2`.
+- `metamux_1`'s main output links directly to `split2` — do not insert a `qtimetatransform` on this path.
 - Stage 2 must split after landmark inference. One branch performs `hlandmark`; the other converts landmark tensors into the embedder/classifier chain through `qtimlpostprocess module="tensor"`.
 - Stage 3 and stage 4 are inference-only between the tensor postprocess and final classification postprocess; do not add `qtimlvconverter` stages for them unless a reference or user request explicitly requires it.
 - Gesture classifier output uses `qtimlpostprocess module="mobilenet"` unless the user explicitly provides another documented module.

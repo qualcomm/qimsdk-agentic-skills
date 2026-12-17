@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "family": "downstream",
+  "workspace_precondition": "complete-existing-le-yocto-project",
+  "device_transport": "adb",
+  "auto_provision": false,
+  "runtime_status_values": [
+    "supported",
+    "blocked",
+    "unsupported"
+  ],
+  "modes": {
+    "A": {
+      "artifact_kind": "gst-launch",
+      "required_files": [
+        "pipeline.sh"
+      ],
+      "support_level": "supported",
+      "build_backend": "none",
+      "run_backend": "adb"
+    },
+    "B": {
+      "artifact_kind": "ubuntu-on-device-gstreamer-c-build",
+      "required_files": [
+        "main.c",
+        "CMakeLists.txt"
+      ],
+      "support_level": "unsupported",
+      "reason": "LE targets do not use the Ubuntu on-device build model"
+    },
+    "C": {
+      "artifact_kind": "gstreamer-c-app",
+      "required_files": [
+        "main.c",
+        "CMakeLists.txt"
+      ],
+      "support_level": "capability-gated",
+      "build_backend": "current-yocto-workspace",
+      "run_backend": "adb",
+      "gates": [
+        "local sample-app headers or equivalent API contract",
+        "local CMake or recipe integration",
+        "known build target and output artifact",
+        "known target install and run contract"
+      ]
+    },
+    "P": {
+      "artifact_kind": "python-qimsdk-app",
+      "required_files_any": [
+        "main.py",
+        "app.py"
+      ],
+      "support_level": "capability-gated",
+      "build_backend": "none",
+      "run_backend": "adb",
+      "gates": [
+        "python3 available on target",
+        "qimsdk Python package available on target",
+        "all named GStreamer elements available on target"
+      ]
+    },
+    "D": {
+      "artifact_kind": "qimsdk-cpp-app",
+      "required_files": [
+        "main.cc",
+        "CMakeLists.txt"
+      ],
+      "support_level": "capability-gated",
+      "build_backend": "current-yocto-workspace",
+      "run_backend": "adb",
+      "gates": [
+        "local QIM SDK C++ headers and API contract",
+        "local recipe or build integration",
+        "known build target and output artifact",
+        "QIM SDK C++ runtime library available on target"
+      ]
+    }
+  }
+}

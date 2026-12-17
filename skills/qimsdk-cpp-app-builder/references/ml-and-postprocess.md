@@ -135,7 +135,7 @@ Rules:
 - Callback shape is `bool(const qti::MLVideoBlits& blits, qti::MLFrame& output)`.
 - Return `false` in placeholders that do not write a valid output tensor.
 - Generated placeholders must include a nearby comment explaining that after the TODO tensor-write logic is implemented successfully, the callback must return `true`.
-- Do not invent tensor dimensions, color conversion, scale policy, quantization, or normalization.
+- Do not invent tensor dimensions, color conversion, scale policy, quantization, or normalization. When the exact conversion math for a named model is not already known from the conversation, derive it via `qimsdk-model-onboarding` (preprocess track) instead of writing a bare TODO from scratch — that skill measures the model's real input signature and grounds the color matrix/normalization/letterbox facts in a real source rather than inventing them.
 - Mention custom preprocess TODOs in README.
 
 ## External Postprocess Callbacks
@@ -201,6 +201,16 @@ using MLSegmentations   = std::vector<MLSegmentation>;
 ```
 
 `MLKeypoint`, `MLKeypointLink`, and `MLExtraParam` are opaque support types (per-point coordinate/label data, point-pair link data, and free-form extension key/values respectively) — populate only the top-level fields shown above unless the target model family's postprocess module documents a specific extra-param key to set.
+
+`MLExtraParam.fields` is a `std::vector<std::pair<std::string, MLParam::Value>>`. `MLParam::Value` supports `int32_t`/`int64_t`/`uint32_t`/`uint64_t`/`float`/`double`/`bool`/`std::string` constructors, plus **`Value(const std::vector<double>&)`** (`ValueType::DoubleArray`, new) for serializing a numeric array — e.g. a 3x3 affine transform matrix — into the extra-param `GstStructure` as a `GST_TYPE_ARRAY` of doubles. The external-postprocess gesture-recognition reference app uses this to attach a `"rectangle-affine-matrix"` extra-param field (9-element row-major 3x3 matrix) computed from palm-detection landmarks, which downstream rendering/cropping stages read back out:
+
+```cpp
+entry.extra.fields.emplace_back(
+    "rectangle-affine-matrix",
+    MLParam::Value(ComputeRectangleAffineMatrix(entry, region)));
+```
+
+`MLParam::to_number()` (used internally for numeric coercion) returns `false` for both `String` and `DoubleArray` value types — these are opaque pass-through values, not retrievable via `MLParam::get<T>` with a scalar `T`.
 
 ## Callback Signature Rules
 

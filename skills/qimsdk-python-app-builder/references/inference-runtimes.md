@@ -108,15 +108,17 @@ source does not expose a dedicated QAIRT wrapper; construct the plugin through
 ```python
 infer = Element("qtimlqairt", "infer")
 infer.set("model", "<QAIRT_DLC_OR_CONTEXT_BIN>")
-infer.set("backend", "libQairtHtp.so")
+infer.set("backend", "htp")
 ```
 
 Supported catalog properties are `model`, `backend`, `priority`, optional
-`layers`/`tensors`, and `qos`. `backend` is the QAIRT backend shared-library name
-(`libQairtHtp.so` for HTP, `libQairtGpu.so` for GPU, `libQairtCpu.so` for CPU); it
-replaces the removed `delegate` enum and is required (non-null) for GPU/HTP. Omit
-output filters unless model evidence requires
-known outputs. Keep the normal tensor topology:
+`tensors`, and `qos`. `backend` is an enum (nicks `cpu`/`gpu`/`htp`) that the
+element maps internally to a backend shared library: `cpu` to `libQairtCpu.so`,
+`gpu` to `libQairtGpu.so`, and `htp` to `libQairtHtp.so` on devices with a
+supported CDSP architecture, or `libQairtDsp.so` otherwise. There is no `layers`
+property — only `tensors` (a list of output tensor names used to reorder the
+model's outputs; when set, it must contain every model output). Omit `tensors`
+unless model evidence requires a specific output order. Keep the normal tensor topology:
 
 `qtimlvconverter -> qtimlqairt -> qtimlpostprocess`
 

@@ -1,0 +1,694 @@
+{
+  "schema_version": 2,
+  "inventory_scope": "source-registration",
+  "runtime_authoritative": false,
+  "repo": "$LOCAL_WORKSPACE/molokai/au348/src/vendor/qcom/opensource/gst-plugins-qti-oss",
+  "branch": "HEAD",
+  "commit": "461037a2",
+  "elements": [
+    {
+      "name": "qtibatch",
+      "source": "gst-plugin-batch/batch.c",
+      "category": "ml-ai",
+      "properties": [
+        "moving-window-size"
+      ]
+    },
+    {
+      "name": "qtic2adec",
+      "source": "gst-plugin-codec2/c2adec/c2adec.c",
+      "category": "codec",
+      "properties": []
+    },
+    {
+      "name": "qtic2aenc",
+      "source": "gst-plugin-codec2/c2aenc/c2aenc.c",
+      "category": "codec",
+      "properties": [
+        "bitrate"
+      ]
+    },
+    {
+      "name": "qtic2vdec",
+      "source": "gst-plugin-codec2/c2vdec/c2vdec.c",
+      "category": "codec",
+      "properties": [
+        "secure"
+      ]
+    },
+    {
+      "name": "qtic2venc",
+      "source": "gst-plugin-codec2/c2venc/c2venc.c",
+      "category": "codec",
+      "properties": [
+        "b-frames",
+        "bitrate-boost-margin",
+        "cac",
+        "chroma-qp-offset",
+        "control-rate",
+        "encoding-mode",
+        "entropy-mode",
+        "flip",
+        "hdr-mode",
+        "idr-interval",
+        "intra-refresh-mode",
+        "intra-refresh-period",
+        "loop-filter-mode",
+        "max-quant-b-frames",
+        "max-quant-i-frames",
+        "max-quant-p-frames",
+        "min-quant-b-frames",
+        "min-quant-i-frames",
+        "min-quant-p-frames",
+        "num-ltr-frames",
+        "priority",
+        "quant-b-frames",
+        "quant-i-frames",
+        "quant-p-frames",
+        "roi-quant-meta-value",
+        "roi-quant-mode",
+        "rotate",
+        "slice-mode",
+        "slice-size",
+        "target-bitrate",
+        "temporal-layer",
+        "value",
+        "vbv-delay"
+      ]
+    },
+    {
+      "name": "qticamimgreproc",
+      "source": "gst-plugin-camimgreproc/camera-image-reprocess.c",
+      "category": "camera",
+      "properties": [
+        "queue-size"
+      ]
+    },
+    {
+      "name": "qticamreproc",
+      "source": "gst-plugin-camreproc/camera-reprocess.c",
+      "category": "camera",
+      "properties": [
+        "camera-id",
+        "eis",
+        "request-meta-path",
+        "request-meta-step",
+        "session-metadata"
+      ]
+    },
+    {
+      "name": "qticamsrc",
+      "source": "gst-plugin-qmmfsrc/camera_source.c",
+      "category": "camera",
+      "properties": [
+        "adrc",
+        "antibanding",
+        "camera",
+        "camera-switch-index",
+        "contrast",
+        "control-mode",
+        "custom-exposure-table",
+        "defog-table",
+        "effect",
+        "eis",
+        "exp-time",
+        "exposure-compensation",
+        "exposure-lock",
+        "exposure-metering",
+        "exposure-mode",
+        "focus-mode",
+        "frc-mode",
+        "ife-direct-stream",
+        "image-metadata",
+        "infrared-mode",
+        "input-roi-enable",
+        "iso-mode",
+        "lcac",
+        "ldc",
+        "ltm-data",
+        "manual-iso-value",
+        "manual-wb-settings",
+        "multicamera-hint",
+        "noise-reduction",
+        "noise-reduction-tuning",
+        "op-mode",
+        "saturation",
+        "scene",
+        "sensor-mode",
+        "session-metadata",
+        "sharpness",
+        "shdr",
+        "slave",
+        "static-metadata",
+        "static-metas",
+        "sw-tnr",
+        "value",
+        "vhdr",
+        "video-metadata",
+        "video-pads-activation-mode",
+        "white-balance-lock",
+        "white-balance-mode"
+      ]
+    },
+    {
+      "name": "qticvimgpyramid",
+      "source": "gst-plugin-cv-imgpyramid/imagepyramid.c",
+      "category": "utility",
+      "properties": [
+        "num-octaves",
+        "num-scales",
+        "value"
+      ]
+    },
+    {
+      "name": "qticvoptclflow",
+      "source": "gst-plugin-cv-optclflow/opticalflow.c",
+      "category": "utility",
+      "properties": [
+        "stats",
+        "stats-sad-thld",
+        "stats-variance-thld"
+      ]
+    },
+    {
+      "name": "qtidfs",
+      "source": "gst-plugin-dfs/dfs.c",
+      "category": "utility",
+      "properties": [
+        "config",
+        "filter-height",
+        "filter-width",
+        "min-disparity",
+        "mode",
+        "num-disparity-level",
+        "pplevel",
+        "rectification"
+      ]
+    },
+    {
+      "name": "qtidngpacker",
+      "source": "gst-plugin-dngpacker/dngpacker.c",
+      "category": "image-snapshot",
+      "properties": []
+    },
+    {
+      "name": "qtidrmdecryptor",
+      "source": "gst-plugin-drmdecryptor/drmdecryptor.cc",
+      "category": "utility",
+      "properties": [
+        "cdm-instance",
+        "session-id"
+      ]
+    },
+    {
+      "name": "qtiheifmux",
+      "source": "gst-plugin-heifmux/heifmux.c",
+      "category": "utility",
+      "properties": [
+        "queue-size"
+      ]
+    },
+    {
+      "name": "qtihexagon",
+      "source": "gst-plugin-hexagon/hexagon.c",
+      "category": "ml-ai",
+      "properties": [
+        "module"
+      ]
+    },
+    {
+      "name": "qtijpegenc",
+      "source": "gst-plugin-jpegenc/jpegenc.c",
+      "category": "image-snapshot",
+      "properties": [
+        "camera-id",
+        "orientation",
+        "quality"
+      ]
+    },
+    {
+      "name": "qtijpegpacker",
+      "source": "gst-plugin-jpegpacker/jpegpacker.c",
+      "category": "image-snapshot",
+      "properties": [
+        "pack-type"
+      ]
+    },
+    {
+      "name": "qtimetamux",
+      "source": "gst-plugin-metamux/metamux.c",
+      "category": "utility",
+      "properties": [
+        "mode",
+        "queue-size"
+      ]
+    },
+    {
+      "name": "qtimetatransform",
+      "source": "gst-plugin-metatransform/metatransform.c",
+      "category": "utility",
+      "properties": [
+        "module",
+        "module-params"
+      ]
+    },
+    {
+      "name": "qtimlaclassification",
+      "source": "gst-plugin-mlaclassification/mlaclassification.c",
+      "category": "ml-ai",
+      "properties": [
+        "labels",
+        "module",
+        "results",
+        "threshold"
+      ]
+    },
+    {
+      "name": "qtimlaconverter",
+      "source": "gst-plugin-mlaconverter/mlaconverter.c",
+      "category": "ml-ai",
+      "properties": [
+        "feature",
+        "params",
+        "sample-rate"
+      ]
+    },
+    {
+      "name": "qtimlaic",
+      "source": "gst-plugin-mlaic/mlaic.c",
+      "category": "ml-ai",
+      "properties": [
+        "activations",
+        "id",
+        "model"
+      ]
+    },
+    {
+      "name": "qtimldemux",
+      "source": "gst-plugin-mldemux/mldemux.c",
+      "category": "ml-ai",
+      "properties": []
+    },
+    {
+      "name": "qtimlmetaextractor",
+      "source": "gst-plugin-mlmetaextractor/mlmetaextractor.c",
+      "category": "ml-ai",
+      "properties": []
+    },
+    {
+      "name": "qtimlmetaparser",
+      "source": "gst-plugin-mlmetaparser/mlmetaparser.c",
+      "category": "ml-ai",
+      "properties": [
+        "module",
+        "module-params"
+      ]
+    },
+    {
+      "name": "qtimlonnx",
+      "source": "gst-plugin-mlonnx/mlonnx.c",
+      "category": "ml-ai",
+      "properties": [
+        "backend-path",
+        "execution-provider",
+        "htp-performance-mode",
+        "model",
+        "optimization-level",
+        "threads"
+      ]
+    },
+    {
+      "name": "qtimlpostprocess",
+      "source": "gst-plugin-mlpostprocess/mlpostprocess.cc",
+      "category": "ml-ai",
+      "properties": [
+        "bbox-stabilization",
+        "labels",
+        "module",
+        "results",
+        "settings"
+      ]
+    },
+    {
+      "name": "qtimlqnn",
+      "source": "gst-plugin-mlqnn/mlqnn.c",
+      "category": "ml-ai",
+      "properties": [
+        "backend",
+        "backend-device-id",
+        "model",
+        "name",
+        "system"
+      ]
+    },
+    {
+      "name": "qtimlsnpe",
+      "source": "gst-plugin-mlsnpe/mlsnpe.c",
+      "category": "ml-ai",
+      "properties": [
+        "delegate",
+        "model",
+        "name",
+        "performance-profile",
+        "priority",
+        "profiling-level"
+      ]
+    },
+    {
+      "name": "qtimltflite",
+      "source": "gst-plugin-mltflite/mltflite.c",
+      "category": "ml-ai",
+      "properties": [
+        "delegate",
+        "external-delegate-options",
+        "external-delegate-path",
+        "model",
+        "priority",
+        "threads"
+      ]
+    },
+    {
+      "name": "qtimlvclassification",
+      "source": "gst-plugin-mlvclassification/mlvclassification.c",
+      "category": "ml-ai",
+      "properties": [
+        "constants",
+        "extra-operation",
+        "labels",
+        "module",
+        "results",
+        "threshold"
+      ]
+    },
+    {
+      "name": "qtimlvconverter",
+      "source": "gst-plugin-mlvconverter/mlvconverter.c",
+      "category": "ml-ai",
+      "properties": [
+        "engine",
+        "image-disposition",
+        "mode",
+        "subpixel-layout",
+        "value"
+      ]
+    },
+    {
+      "name": "qtimlvdetection",
+      "source": "gst-plugin-mlvdetection/mlvdetection.c",
+      "category": "ml-ai",
+      "properties": [
+        "constants",
+        "labels",
+        "module",
+        "results",
+        "stabilization",
+        "threshold"
+      ]
+    },
+    {
+      "name": "qtimlvpose",
+      "source": "gst-plugin-mlvpose/mlvpose.c",
+      "category": "ml-ai",
+      "properties": [
+        "constants",
+        "labels",
+        "module",
+        "results",
+        "threshold"
+      ]
+    },
+    {
+      "name": "qtimlvsegmentation",
+      "source": "gst-plugin-mlvsegmentation/mlvsegmentation.c",
+      "category": "ml-ai",
+      "properties": [
+        "constants",
+        "labels",
+        "module"
+      ]
+    },
+    {
+      "name": "qtimlvsuperresolution",
+      "source": "gst-plugin-mlvsuperresolution/mlvsuperresolution.c",
+      "category": "ml-ai",
+      "properties": [
+        "constants",
+        "module"
+      ]
+    },
+    {
+      "name": "qtimsgpub",
+      "source": "gst-plugin-msgbroker/msgpub/msgpub.c",
+      "category": "transport",
+      "properties": [
+        "config",
+        "host",
+        "json",
+        "message",
+        "port",
+        "protocol",
+        "topic"
+      ]
+    },
+    {
+      "name": "qtimsgsub",
+      "source": "gst-plugin-msgbroker/msgsub/msgsub.c",
+      "category": "transport",
+      "properties": [
+        "config",
+        "host",
+        "port",
+        "protocol",
+        "topic"
+      ]
+    },
+    {
+      "name": "qtiobjtracker",
+      "source": "gst-plugin-objtracker/objtracker.c",
+      "category": "ml-ai",
+      "properties": [
+        "algo",
+        "parameters"
+      ]
+    },
+    {
+      "name": "qtioverlay",
+      "source": "gst-plugin-overlay/gstoverlay.cc",
+      "category": "video-graphics",
+      "properties": [
+        "arrows-color",
+        "arrows-ft-mv",
+        "arrows-ft-sad",
+        "arrows-ft-var",
+        "bbox-color",
+        "bbox-font-size",
+        "bbox-stroke-width",
+        "coord",
+        "date-color",
+        "date-font-size",
+        "engine",
+        "overlay-bbox",
+        "overlay-date",
+        "overlay-mask",
+        "overlay-simg",
+        "overlay-text",
+        "pose-color",
+        "text-color",
+        "text-font-size"
+      ]
+    },
+    {
+      "name": "qtiqmmfsrc",
+      "source": "gst-plugin-qmmfsrc/camera_source.c",
+      "category": "camera",
+      "properties": [
+        "adrc",
+        "antibanding",
+        "camera",
+        "camera-switch-index",
+        "contrast",
+        "control-mode",
+        "custom-exposure-table",
+        "defog-table",
+        "effect",
+        "eis",
+        "exp-time",
+        "exposure-compensation",
+        "exposure-lock",
+        "exposure-metering",
+        "exposure-mode",
+        "focus-mode",
+        "frc-mode",
+        "ife-direct-stream",
+        "image-metadata",
+        "infrared-mode",
+        "input-roi-enable",
+        "iso-mode",
+        "lcac",
+        "ldc",
+        "ltm-data",
+        "manual-iso-value",
+        "manual-wb-settings",
+        "multicamera-hint",
+        "noise-reduction",
+        "noise-reduction-tuning",
+        "op-mode",
+        "saturation",
+        "scene",
+        "sensor-mode",
+        "session-metadata",
+        "sharpness",
+        "shdr",
+        "slave",
+        "static-metadata",
+        "static-metas",
+        "sw-tnr",
+        "value",
+        "vhdr",
+        "video-metadata",
+        "video-pads-activation-mode",
+        "white-balance-lock",
+        "white-balance-mode"
+      ]
+    },
+    {
+      "name": "qtiredissink",
+      "source": "gst-plugin-redissink/redissink.c",
+      "category": "transport",
+      "properties": [
+        "channel",
+        "host",
+        "password",
+        "port",
+        "username"
+      ]
+    },
+    {
+      "name": "qtirestrictedzonedbg",
+      "source": "gst-plugin-restricted-zone/gstrestrictedzone.c",
+      "category": "utility",
+      "properties": [
+        "zone-config"
+      ]
+    },
+    {
+      "name": "qtirtspbin",
+      "source": "gst-plugin-rtspbin/rtspbin.c",
+      "category": "transport",
+      "properties": [
+        "address",
+        "mode",
+        "mpoint",
+        "port"
+      ]
+    },
+    {
+      "name": "qtismartvencbin",
+      "source": "gst-plugin-smartvencbin/vencbin.c",
+      "category": "utility",
+      "properties": [
+        "default-gop",
+        "encoder",
+        "levels-override",
+        "max-bitrate",
+        "max-gop",
+        "min-buffers",
+        "roi-quality-cfg",
+        "smart-framerate",
+        "smart-gop"
+      ]
+    },
+    {
+      "name": "qtisocketsink",
+      "source": "gst-plugin-socket/qtisocketsink.c",
+      "category": "transport",
+      "properties": [
+        "socket"
+      ]
+    },
+    {
+      "name": "qtisocketsrc",
+      "source": "gst-plugin-socket/qtisocketsrc.c",
+      "category": "transport",
+      "properties": [
+        "socket"
+      ]
+    },
+    {
+      "name": "qtisync",
+      "source": "gst-plugin-sync/sync.c",
+      "category": "utility",
+      "properties": []
+    },
+    {
+      "name": "qtiuridecodebin",
+      "source": "gst-plugin-uridecodebin/uridecodebin.c",
+      "category": "utility",
+      "properties": [
+        "iterations",
+        "uri"
+      ]
+    },
+    {
+      "name": "qtivcomposer",
+      "source": "gst-plugin-vcomposer/videocomposer.c",
+      "category": "video-graphics",
+      "properties": [
+        "background",
+        "engine"
+      ]
+    },
+    {
+      "name": "qtivideotemplate",
+      "source": "gst-plugin-videotemplate/qtivideotemplate.c",
+      "category": "utility",
+      "properties": [
+        "custom-lib-name",
+        "custom-params"
+      ]
+    },
+    {
+      "name": "qtivoverlay",
+      "source": "gst-plugin-voverlay/overlay.c",
+      "category": "video-graphics",
+      "properties": [
+        "bboxes",
+        "images",
+        "masks",
+        "strings",
+        "timestamps"
+      ]
+    },
+    {
+      "name": "qtivsplit",
+      "source": "gst-plugin-vsplit/videosplit.c",
+      "category": "video-graphics",
+      "properties": [
+        "engine"
+      ]
+    },
+    {
+      "name": "qtivtransform",
+      "source": "gst-plugin-vtransform/videotransform.c",
+      "category": "video-graphics",
+      "properties": [
+        "background",
+        "engine",
+        "engine-param",
+        "flip-horizontal",
+        "flip-vertical",
+        "rotate",
+        "value"
+      ]
+    }
+  ],
+  "unresolved_registrations": [
+    {
+      "macro": "GST_ML_BIN_PLUGIN_NAME",
+      "source": "gst-plugin-mlbin/mlbin.c",
+      "properties": []
+    }
+  ],
+  "sp": "Molokai LE (machine alor)",
+  "component_branch": "im-sdk.lnx.1.0.0"
+}

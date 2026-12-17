@@ -13,8 +13,9 @@ Load for any gst-launch pipeline or C app generation request, after classificati
 ## This File Owns
 
 - How to resolve intent, build a search-only query, rank, and screen candidates
-- How to evaluate candidates 1 through 10 for a genuine fit, and choose between the two ranked pools
+- How to evaluate candidates 1 through 10 for a genuine fit, including their validated source-family metadata, and choose between the two ranked pools
 - When to leverage a real file as the starting point vs. build fresh from the rules
+- How to adapt a cross-family hit as topology-only evidence without inventing an unsupported target-family equivalent
 - Fallback behavior when retrieval is unavailable or no candidate genuinely fits
 
 ## This File Does Not Own
@@ -75,7 +76,7 @@ python references/rank_examples.py --query "<cleaned search key>" --task <tag-or
 
 **Resolving the `path` field — every hit's `path` is relative to `references/pipeline-cache/`, not to the skill root.** Join it as `<skill-root>/references/pipeline-cache/<path>` before reading — e.g. a hit with `"path": "native-c/gst-ai-event-encoder-conditional-recording"` resolves to `<skill-root>/references/pipeline-cache/native-c/gst-ai-event-encoder-conditional-recording/main.c` (native-c hits are a directory — read `main.c` inside it, plus `CMakeLists.txt` and any `config-*.json`; gst-launch hits are a single `.sh` file). **If a hit appears in the ranker's JSON output, it is guaranteed to exist on disk at that joined path — the ranker only indexes real files, never phantom entries.** A failed read is a path-construction mistake, not evidence the file is missing or "index-only": before concluding a hit is unreadable, retry once with the exact `<skill-root>/references/pipeline-cache/<path>` join. Do not fall back to from-scratch generation on a single failed read of a hit that scored well — that abandons a real, working example over a self-inflicted path bug.
 
-Always `--pool both` (cross-pool grounding, below) and `--top-k 10`. The script always outputs JSON — a top-10 list per pool, and **each hit carries its `prompt` text** (the key you skim in Step 4 to decide which candidates are worth reading in full). `--task` boosts matching-tag entries and demotes mismatched ones over the full pool before the top-10 cut — so a correct tag can pull the right entry up from a low lexical rank into the returned set.
+Always `--pool both` (cross-pool grounding, below) and `--top-k 10`. The script always outputs JSON — a top-10 list per pool, and **each hit carries its `prompt` text and validated `family` (`upstream` or `downstream`)** (the keys you use in Step 4 to decide how a plausible candidate may be used). `family` is output metadata only: it does not filter, boost, demote, or otherwise change BM25 ranking. `--task` boosts matching-tag entries and demotes mismatched ones over the full pool before the top-10 cut — so a correct tag can pull the right entry up from a low lexical rank into the returned set.
 
 **Known limitation to watch for:** the boost is flat across every entry sharing a tag, so it cannot tell a strong fit from a weak one *within* the same task — two same-task candidates can rank in the wrong order relative to which one actually fits the request (a candidate with a lower structural cap on some dimension — stream count, source type, whatever the request cares about — can out-rank a candidate that actually covers the request, purely on lexical density). This is exactly why Step 4 checks multiple candidates instead of trusting rank order alone.
 
@@ -90,6 +91,17 @@ Do not stop at #1, and do not judge fit from the `prompt` text alone once a cand
 5. **No forced pick:** if none of the 10 genuinely fit after reading them, this is a real "no leveragable example" outcome — proceed to Step 5's from-scratch path. Do not force a copy of a poor fit just to have something to start from.
 6. **Apply the same walk to the OTHER list.** A gst-launch pipeline and a C app for the same use case are usually the same underlying GStreamer element graph, just expressed differently — delivery type differs, element sequence usually doesn't. Walk all 10 candidates of the other pool the same way as the primary pool: skim prompts for pattern keywords, open any that aren't already ruled out, collect genuine fits. A candidate in the other pool may cover a structural aspect none of the primary pool's candidates do (e.g. batching pattern, composition math, event structure). Use what's relevant from either pool — there is no hierarchy between them beyond delivery-type scaffolding.
    - A native-c hit that is a runtime-control app (add/remove streams, camera-switch, hotplug) means the use case cannot be a plain static command — say so and use the C app, even if the gst-launch pool ranked its top hit higher.
+
+### Family Compatibility Gate — apply after screening, before reuse
+
+The target software family was resolved before retrieval. Treat every candidate's `family` as the family in which that cache artifact was validated — **not** as evidence that its plugins, SDK APIs, build profile, deployment steps, or runtime assumptions work on the target.
+
+- **Same family:** a genuine fit may use this file's ordinary copy-and-adapt workflow. **Do not apply the extra cross-family reconstruction rule below.** Continue the normal reference checks for the requested artifact and any edits.
+- **Different family:** **apply this rule only when the candidate's `family` differs from the resolved target family.** Use the candidate only as a **topology seed**. You may preserve family-neutral GStreamer structure that remains a genuine fit, such as ordinary `tee`/`queue` branch layout, muxing flow, or EOS/control-flow shape, subject to the normal reference validation. Re-establish every detail that can vary by software family or target: hardware/plugin element names and properties, pads/caps and memory requirements, SDK APIs, native-app scaffolding, build profile, workspace/recipe integration, target packages, and deployment behavior. Never copy source-family scaffolding or guess an element/API replacement. This applies symmetrically to downstream hits for upstream requests and upstream hits for downstream requests.
+- **Missing or invalid family metadata:** do not treat the candidate as cross-family proof. Read its evidence and validate all required target-family details before reuse; do not silently assume it supports both families.
+- **No verified target-family path:** do not invent a substitution, silently switch families, or silently narrow the requested capability. State the exact capability that cannot be established, identify the missing/unsupported/evidence-gated requirement, and request the required target evidence or offer only a clearly supported scope.
+
+For downstream, target-family validation additionally requires the current caller-provided workspace, source/recipe, and target package/plugin evidence required by the builder's Step 0/workspace contract. A retrieved upstream artifact never supplies that evidence.
 
 ### Step 5 — Leverage the fitting candidate(s), or build fresh from the rules
 
